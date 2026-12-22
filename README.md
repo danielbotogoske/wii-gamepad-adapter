@@ -105,7 +105,8 @@ mode is remembered across reboots. First boot: Classic Controller.
 Tilt comes from the gyroscope and accelerometer together, and shakes are
 amplified; a quick wrist movement to and fro sends one full shake, like R1
 (`SHAKE_GAIN`, `TWIST_THRESHOLD` in `main/input_map.c`). Sideways, the tilt
-moves in steps of 5 degrees (`TILT_STEP`) so that it does not flicker.
+moves in steps so that it does not flicker: 10 degrees unless the phone panel
+says otherwise.
 The gyroscope pointer is relative and drifts: press R3 to center it. MotionPlus
 is not emulated.
 
