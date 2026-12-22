@@ -203,6 +203,15 @@ static void update_page_scan(bool waiting)
     }
 }
 
+/* With the gamepad and the Wii connected nobody else needs to call us. Each page
+ * scan takes the radio for 11 to 23 ms: a whole frame without a report, after
+ * which Super Mario Galaxy hides its pointer. */
+static void update_connectable(void)
+{
+    const bool playing = s_pad != NULL && s_wii_connected && !s_syncing;
+    gap_connectable_control(!playing);
+}
+
 /* Inquiry for new gamepads only when there is no gamepad and no sync window.
  * Bonded gamepads reconnect by paging us, which needs no inquiry at all. */
 static void update_scanning(void)
@@ -213,6 +222,7 @@ static void update_scanning(void)
         .connecting = gamepad_is_connecting(),
     };
     update_page_scan(input.waiting);
+    update_connectable();
     bool want = gamepad_search_update(&s_search, &input, now_ms());
     if (want == s_scanning) {
         return;
