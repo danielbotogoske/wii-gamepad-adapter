@@ -69,6 +69,9 @@ typedef enum {
     ACTION_CENTER_POINTER,
     ACTION_TILT_SIDES, /**< While held, only this axis tilts. */
     ACTION_TILT_FRONT,
+    ACTION_SWITCH_POINTER, /**< Gyroscope or right stick alone. */
+    ACTION_TILT_LEFT, /**< Tilts the remote; L2 and R2 as far as they are pressed. */
+    ACTION_TILT_RIGHT,
     ACTION_COUNT
 } wii_action_t;
 

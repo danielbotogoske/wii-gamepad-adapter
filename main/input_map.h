@@ -17,8 +17,17 @@ typedef enum {
     TILT_AXIS_ALL = 0,
     TILT_AXIS_SIDES, /**< Left and right only. */
     TILT_AXIS_FRONT, /**< Forwards and backwards only. */
+    TILT_AXIS_NONE, /**< Only the tilt buttons. */
     TILT_AXIS_COUNT
 } tilt_axis_t;
+
+/** What moves the pointer in Nunchuk mode. Stored in NVS: do not renumber. */
+typedef enum {
+    POINTER_SOURCE_BOTH = 0,
+    POINTER_SOURCE_STICK,
+    POINTER_SOURCE_GYRO,
+    POINTER_SOURCE_COUNT
+} pointer_source_t;
 
 typedef struct {
     bool buttons[WIIMOTE_BUTTON_COUNT];
@@ -26,6 +35,8 @@ typedef struct {
     bool shake;
     bool shake_nunchuk;
     bool center_pointer;
+    bool switch_pointer;
+    float tilt; /**< Tilt buttons: 1 = all the way left, -1 = right. */
     tilt_axis_t held_tilt_axis; /**< Asked for by a held button; TILT_AXIS_ALL = none. */
 } wii_input_t;
 
@@ -57,6 +68,8 @@ typedef struct {
     pad_vector_t rest_turn; /**< Slow average while looking for a rest. */
     float rest_s;
     float roll_step, pitch_step; /**< Tilt held in firm steps, rad. */
+    float button_step;           /**< Where the tilt buttons want the remote, rad. */
+    float button_roll;           /**< How far it got, rad. */
     bool settled;
     bool has_gyro;
 } motion_t;
@@ -89,10 +102,14 @@ void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamep
 
 /** Sideways, the tilt moves in steps of this many degrees; 0 = smoothly. */
 #define TILT_STEP_DEFAULT 10
-#define TILT_STEP_MAX 30
+#define TILT_STEP_MAX 45
+#define BUTTON_TILT_DEFAULT 45
+#define BUTTON_TILT_MAX 90
 
 /** Follows the gamepad's tilt with gyroscope and accelerometer. False when it has no sensors. */
 bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_deg, float dt_s);
+/** Tilt buttons, in the same steps. The gamepad's own tilt comes on top. */
+void motion_press_tilt(motion_t *motion, float level, uint8_t max_deg, uint8_t tilt_step_deg, float dt_s);
 /** To-and-fro movement seen just now, wrist twists included. */
 bool motion_is_shaking(const motion_t *motion);
 /** Which way is up. With the Nunchuk small angles are toned down, to keep the
@@ -109,8 +126,10 @@ wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, uint32_t report
 wii_accel_raw_t accel_to_raw(wii_accel_t accel);
 
 void pointer_reset(pointer_t *pointer);
-/** Right stick, plus the gyroscope in Nunchuk mode. */
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp,
+/** What the switch button changes to: the stick alone, or back to the gyroscope too. */
+pointer_source_t pointer_source_switched(pointer_source_t source);
+/** The source only matters in Nunchuk mode; sideways it is always the right stick. */
+void pointer_update(pointer_t *pointer, controller_mode_t mode, pointer_source_t source, const uni_gamepad_t *gp,
                     const motion_t *motion, float dt_s);
 /** The two ends of the sensor bar as the remote's camera sees them. */
 void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2]);
