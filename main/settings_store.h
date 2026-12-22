@@ -6,11 +6,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "light_color.h"
 #include "profile.h"
-
-typedef struct {
-    uint8_t red, green, blue;
-} light_color_t;
 
 /** Loads the list and the active profile. Settings of older firmware become slot 0. */
 void settings_load_profiles(profile_list_t *list, profile_t *active);
@@ -22,6 +19,10 @@ void settings_save_active_slot(uint8_t slot);
 /** Leaves the colors alone when none are stored. */
 void settings_load_colors(light_color_t colors[CONTROLLER_MODE_COUNT]);
 void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT]);
+
+/** Percent, for all modes. */
+uint8_t settings_load_brightness(void);
+void settings_save_brightness(uint8_t percent);
 
 /** How often things are sent. Stored in NVS as it is: single bytes only. */
 typedef struct {

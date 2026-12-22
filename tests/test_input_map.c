@@ -6,6 +6,7 @@
 
 #include "adapter_status.h"
 #include "input_map.h"
+#include "light_color.h"
 #include "profile.h"
 #include "wiimote_proto.h"
 
@@ -74,6 +75,47 @@ static void test_nunchuk(void)
     CHECK(in.buttons[WIIMOTE_BUTTON_NUNCHUK_Z] && in.buttons[WIIMOTE_BUTTON_NUNCHUK_C] &&
           in.buttons[WIIMOTE_BUTTON_A] && pressed_count(&in) == 3);
     CHECK(NEAR(in.axes[WIIMOTE_AXIS_NUNCHUK_Y], 1.0f));
+}
+
+static void test_stick_deadzones(void)
+{
+    const uni_gamepad_t resting = {.axis_x = 30, .axis_y = -30, .axis_rx = 30}; /* 8.3 and 5.9 percent */
+    CHECK(sticks_deflection(&resting).left == 9 && sticks_deflection(&resting).right == 6);
+
+    uni_gamepad_t gp = resting;
+    sticks_apply_deadzones(&gp, sticks_deflection(&resting));
+    CHECK(gp.axis_x == 0 && gp.axis_y == 0 && gp.axis_rx == 0);
+
+    gp = resting;
+    sticks_apply_deadzones(&gp, (stick_percent_t){.left = 9, .right = 1});
+    CHECK(gp.axis_x == 0 && gp.axis_rx > 20 && gp.axis_rx < 30); /* each stick has its own */
+
+    /* Nothing jumps at the border, the edge stays in reach, the direction stays. */
+    gp = (uni_gamepad_t){.axis_x = 155, .axis_rx = -512, .axis_ry = 0};
+    sticks_apply_deadzones(&gp, (stick_percent_t){.left = 30, .right = 50});
+    CHECK(gp.axis_x >= 0 && gp.axis_x < 5 && gp.axis_rx == -512);
+    gp = (uni_gamepad_t){.axis_x = 300, .axis_y = 150};
+    sticks_apply_deadzones(&gp, (stick_percent_t){.left = 20, .right = 20});
+    CHECK(abs(gp.axis_x - 2 * gp.axis_y) <= 1 && gp.axis_x < 300);
+
+    wii_input_t in;
+    gp = (uni_gamepad_t){.axis_x = 511, .axis_y = -511};
+    sticks_apply_deadzones(&gp, (stick_percent_t){.left = 8, .right = 8});
+    map_inputs(&k_map, CONTROLLER_MODE_NUNCHUK, &gp, &in);
+    CHECK(NEAR(hypotf(in.axes[WIIMOTE_AXIS_NUNCHUK_X], in.axes[WIIMOTE_AXIS_NUNCHUK_Y]), 1.0f));
+}
+
+static void test_brightness(void)
+{
+    const light_color_t color = {255, 100, 0};
+    const light_color_t full = light_color_dimmed(color, 100);
+    const light_color_t half = light_color_dimmed(color, 50);
+    const light_color_t least = light_color_dimmed(color, 1);
+    const light_color_t off = light_color_dimmed(color, 0);
+    CHECK(full.red == 255 && full.green == 100 && full.blue == 0);
+    CHECK(half.red == 64 && half.green == 25 && half.blue == 0);
+    CHECK(least.red == 1 && least.blue == 0);
+    CHECK(off.red == 0 && off.green == 0 && off.blue == 0);
 }
 
 static void test_shortcut(void)
@@ -625,7 +667,7 @@ static void test_profiles(void)
     profile_t profile;
     profile_list_t list = {0};
     const uint8_t longest[PROFILE_NAME_SIZE + 1] = "Monster Hunter Tri+";
-    _Static_assert(sizeof(profile_t) == PROFILE_NAME_SIZE + 5 + sizeof(button_map_t), "stored without padding");
+    _Static_assert(sizeof(profile_t) == PROFILE_NAME_SIZE + 5 + sizeof(stick_percent_t) + sizeof(button_map_t), "stored without padding");
     profile_reset(&profile);
     CHECK(strcmp(profile.name, PROFILE_DEFAULT_NAME) == 0 && profile.tilt_step_deg == TILT_STEP_DEFAULT);
     CHECK(profile_set_name(&profile, longest, PROFILE_NAME_SIZE));
@@ -636,12 +678,15 @@ static void test_profiles(void)
     profile.mode = 9;
     profile.tilt_axis = 9;
     profile.pointer_source = 9;
+    profile.stick_deadzones = (stick_percent_t){.left = 0, .right = 51};
     profile.button_tilt_deg = 0; /* as in profiles of older firmware */
     profile.tilt_step_deg = 200;
     profile.buttons.actions[0][0] = 200;
     profile_repair(&profile);
     CHECK(profile.mode == PROFILE_DEFAULT_MODE && profile.tilt_axis == TILT_AXIS_ALL);
     CHECK(profile.pointer_source == POINTER_SOURCE_BOTH && profile.button_tilt_deg == BUTTON_TILT_DEFAULT);
+    CHECK(profile.stick_deadzones.left == STICK_DEADZONE_DEFAULT);
+    CHECK(profile.stick_deadzones.right == STICK_DEADZONE_DEFAULT);
     CHECK(profile.tilt_step_deg == TILT_STEP_DEFAULT && profile.buttons.actions[0][0] == ACTION_UP);
     CHECK(strcmp(profile.name, "Wario") == 0);
 
@@ -713,6 +758,8 @@ int main(void)
     test_classic_does_not_mirror();
     test_sideways_dpad();
     test_nunchuk();
+    test_stick_deadzones();
+    test_brightness();
     test_shortcut();
     test_accel();
     test_tilt(true, 1.0f, 0.03f);

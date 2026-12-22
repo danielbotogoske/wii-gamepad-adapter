@@ -24,6 +24,8 @@ typedef enum {
     STATUS_COMMAND_SET_POINTER_SOURCE = 11, /**< pointer_source_t. Applies at once. */
     STATUS_COMMAND_SET_RADIO_TIMING = 12, /**< The fields of radio_timing_t. Applies at once. */
     STATUS_COMMAND_SET_BUTTON_TILT = 13, /**< Degrees of a fully pressed tilt button. */
+    STATUS_COMMAND_SET_STICK_DEADZONES = 14, /**< Left and right, percent. Applies at once. */
+    STATUS_COMMAND_SET_BRIGHTNESS = 15, /**< Percent of the light bar, 0 = off. */
 } status_command_t;
 
 /**
@@ -31,15 +33,19 @@ typedef enum {
  * and the active profile's buttons (modes x buttons), tilt step in degrees and
  * tilt_axis_t. Then come the active slot, the number of slots, their names
  * (PROFILE_NAME_SIZE each, empty = free), a color per mode, pointer_source_t,
- * the fields of radio_timing_t and the button tilt in degrees. New fields go at the end. Notifications carry the status and,
- * when the phone takes more than 20 bytes, wii_pauses_t. A characteristic of its own
- * would be hidden from phones that remember the old service.
+ * the fields of radio_timing_t, the button tilt in degrees, the left and right
+ * stick deadzones and the light bar's brightness in percent. New fields go at
+ * the end. Notifications carry the status and, when the phone takes more than
+ * 20 bytes, wii_pauses_t and how far each stick is from the center in percent.
+ * A characteristic of its own would be hidden from phones that remember the old
+ * service.
  */
 #define STATUS_BUTTON_MAP_VERSION 1
 
 typedef struct {
     void (*get_status)(adapter_status_t *out);
     void (*get_pauses)(wii_pauses_t *out);
+    stick_percent_t (*get_sticks)(void);
     /** Returns false when the mode does not exist. */
     bool (*set_mode)(uint8_t mode);
     void (*start_sync)(void);
@@ -58,6 +64,9 @@ typedef struct {
     bool (*set_color)(uint8_t mode, light_color_t color);
     bool (*set_pointer_source)(uint8_t source);
     bool (*set_button_tilt)(uint8_t degrees);
+    bool (*set_stick_deadzones)(stick_percent_t deadzones);
+    uint8_t (*get_brightness)(void);
+    bool (*set_brightness)(uint8_t percent);
     radio_timing_t (*get_radio_timing)(void);
     bool (*set_radio_timing)(radio_timing_t timing);
 } status_service_callbacks_t;
