@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#eef2f5">
+<title>Adaptador Wii</title>
+<style>
+  :root {
+    --page: #eef2f5; --surface: #fff; --ink: #22313c; --muted: #5d6d79;
+    --line: #d3dce3; --accent: #0079a8; --on-accent: #fff; --ok: #1f7a4d; --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #12191f; --surface: #1b252d; --ink: #e6edf2; --muted: #9aabb8;
+      --line: #32414d; --accent: #4cc3ee; --on-accent: #08222d; --ok: #6bd3a0; --error: #ff9c94;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 0 0 10px; }
+  p { margin: 0; }
+  button { font: inherit; color: inherit; cursor: pointer; min-height: 48px; border-radius: 12px;
+           border: 1px solid var(--line); background: var(--surface); padding: 10px 16px; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  #message { color: var(--muted); }
+  #message.error { color: var(--error); }
+  #modes { display: grid; gap: 8px; }
+  #modes button { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+  #modes button[aria-pressed="true"] { border: 2px solid var(--accent); padding: 9px 15px; }
+  #modes strong { display: block; }
+  #modes small { color: var(--muted); font-size: .875rem; }
+  #modes .mark { color: var(--accent); font-weight: 600; visibility: hidden; }
+  #modes [aria-pressed="true"] .mark { visibility: visible; }
+  dl { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  dl div { display: flex; justify-content: space-between; gap: 16px; padding: 11px 16px; }
+  dl div + div { border-top: 1px solid var(--line); }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dd.ok { color: var(--ok); font-weight: 600; }
+  #events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #events li { display: flex; gap: 12px; }
+  time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Adaptador Wii</h1>
+    <button id="connect" class="primary">Conectar</button>
+  </header>
+  <p id="message" role="status">Ligue a ESP, ative o Bluetooth do celular e toque em Conectar.</p>
+
+  <div id="panel" hidden style="display:grid;gap:24px">
+    <section>
+      <h2>Modo do controle</h2>
+      <div id="modes"></div>
+    </section>
+    <section>
+      <h2>Conexões</h2>
+      <dl>
+        <div><dt>Controle</dt><dd id="gamepad"></dd></div>
+        <div><dt>Bateria do controle</dt><dd id="battery"></dd></div>
+        <div><dt>Wii</dt><dd id="wii"></dd></div>
+        <div><dt>Jogador</dt><dd id="player"></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>ESP</h2>
+      <dl>
+        <div><dt>Ligada há</dt><dd id="uptime"></dd></div>
+        <div><dt>Quedas do Wii</dt><dd id="wii-drops"></dd></div>
+        <div><dt>Quedas do controle</dt><dd id="gamepad-drops"></dd></div>
+        <div><dt>Memória livre</dt><dd id="heap"></dd></div>
+      </dl>
+    </section>
+    <button id="sync">Parear com o Wii</button>
+    <section>
+      <h2>Eventos desde que você conectou</h2>
+      <ol id="events"></ol>
+    </section>
+  </div>
+</main>
+<script>
+const SERVICE = '7d1e0001-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const STATUS = '7d1e0002-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const COMMAND = '7d1e0003-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const STATUS_VERSION = 1;
+const COMMAND_SET_MODE = 1;
+const COMMAND_SYNC = 2;
+const BATTERY_UNKNOWN = 0xff;
+const MAX_EVENTS = 30;
+const MODES = [
+  { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
+  { name: 'Classic Controller', hint: 'Share + cima' },
+  { name: 'Nunchuk', hint: 'Share + direita' },
+];
+
+const $ = (id) => document.getElementById(id);
+let device = null;
+let command = null;
+let last = null;
+
+const modeButtons = MODES.map(({ name, hint }, mode) => {
+  const button = document.createElement('button');
+  button.innerHTML = `<span><strong>${name}</strong><small>${hint}</small></span><span class="mark">Ativo</span>`;
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => send([COMMAND_SET_MODE, mode]));
+  $('modes').append(button);
+  return button;
+});
+
+function parseStatus(view) {
+  if (view.byteLength < 16 || view.getUint8(0) !== STATUS_VERSION) {
+    throw new Error('A versão do firmware da ESP não combina com esta página.');
+  }
+  const flags = view.getUint8(2);
+  return {
+    mode: view.getUint8(1),
+    gamepad: (flags & 1) !== 0,
+    wii: (flags & 2) !== 0,
+    syncing: (flags & 4) !== 0,
+    battery: view.getUint8(3),
+    leds: view.getUint8(4),
+    reason: view.getUint8(5),
+    uptime: view.getUint32(6, true),
+    wiiDrops: view.getUint16(10, true),
+    gamepadDrops: view.getUint16(12, true),
+    heapKb: view.getUint16(14, true),
+  };
+}
+
+function formatUptime(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  if (hours) return `${hours} h ${minutes} min`;
+  return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+function say(text, isError = false) {
+  $('message').textContent = text;
+  $('message').classList.toggle('error', isError);
+}
+
+function addEvent(text) {
+  const item = document.createElement('li');
+  const time = document.createElement('time');
+  time.textContent = new Date().toLocaleTimeString('pt-BR');
+  item.append(time, text);
+  $('events').prepend(item);
+  while ($('events').children.length > MAX_EVENTS) $('events').lastChild.remove();
+}
+
+function describeChanges(before, now) {
+  if (now.uptime < before.uptime) addEvent('A ESP reiniciou');
+  if (now.mode !== before.mode) addEvent(`Modo: ${MODES[now.mode]?.name ?? now.mode}`);
+  if (now.gamepad !== before.gamepad) addEvent(now.gamepad ? 'Controle conectado' : 'Controle desconectado');
+  if (now.wii !== before.wii) {
+    const code = `0x${now.reason.toString(16).padStart(2, '0')}`;
+    addEvent(now.wii ? 'Wii conectado' : `Wii desconectado (código ${code})`);
+  }
+  if (now.syncing && !before.syncing) addEvent('Esperando o SYNC do Wii');
+}
+
+function setValue(id, text, ok = false) {
+  $(id).textContent = text;
+  $(id).classList.toggle('ok', ok);
+}
+
+function render(status) {
+  modeButtons.forEach((button, mode) => button.setAttribute('aria-pressed', String(mode === status.mode)));
+  setValue('gamepad', status.gamepad ? 'Conectado' : 'Desconectado', status.gamepad);
+  setValue('battery', status.battery === BATTERY_UNKNOWN ? 'Sem leitura' : `${status.battery}%`);
+  setValue('wii', status.wii ? 'Conectado' : status.syncing ? 'Pareando' : 'Desconectado', status.wii);
+  const player = [0, 1, 2, 3].find((led) => status.leds & (1 << led));
+  setValue('player', status.wii && player !== undefined ? String(player + 1) : 'Nenhum');
+  setValue('uptime', formatUptime(status.uptime));
+  setValue('wii-drops', String(status.wiiDrops));
+  setValue('gamepad-drops', String(status.gamepadDrops));
+  setValue('heap', `${status.heapKb} KB`);
+  if (status.syncing) say('Aperte o botão SYNC vermelho do Wii agora.');
+  else if (last?.syncing) say('Conectado à ESP.');
+}
+
+function onStatus(view) {
+  try {
+    const status = parseStatus(view);
+    if (last) describeChanges(last, status);
+    render(status);
+    last = status;
+  } catch (error) {
+    say(error.message, true);
+  }
+}
+
+async function send(bytes) {
+  try {
+    await command.writeValueWithResponse(new Uint8Array(bytes));
+  } catch (error) {
+    say(`A ESP não aceitou o comando: ${error.message}`, true);
+  }
+}
+
+function showConnected(connected) {
+  $('panel').hidden = !connected;
+  $('connect').textContent = connected ? 'Desconectar' : 'Conectar';
+  $('connect').classList.toggle('primary', !connected);
+  $('connect').disabled = false;
+}
+
+function onDisconnected() {
+  command = null;
+  last = null;
+  showConnected(false);
+  say('Desconectado da ESP. O controle e o Wii continuam funcionando.');
+}
+
+async function connect() {
+  $('connect').disabled = true;
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    say('Conectando à ESP…');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    command = await service.getCharacteristic(COMMAND);
+    const status = await service.getCharacteristic(STATUS);
+    status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
+    $('events').replaceChildren();
+    say('Conectado à ESP.');
+    onStatus(await status.readValue());
+    await status.startNotifications();
+    showConnected(true);
+  } catch (error) {
+    if (device?.gatt.connected) device.gatt.disconnect();
+    device = null;
+    showConnected(false);
+    if (error.name === 'NotFoundError') say('Nenhuma ESP escolhida. Confira se ela está ligada e tente de novo.');
+    else say(`Não consegui conectar: ${error.message}`, true);
+  }
+}
+
+$('connect').addEventListener('click', () => (device?.gatt.connected ? device.gatt.disconnect() : connect()));
+$('sync').addEventListener('click', () => {
+  if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);
+});
+
+if (!navigator.bluetooth) {
+  $('connect').disabled = true;
+  say('Este navegador não tem Bluetooth para páginas. Abra no Chrome do Android.', true);
+}
+</script>
+</body>
+</html>
