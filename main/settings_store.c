@@ -10,6 +10,7 @@
 #define NVS_NAMESPACE "wii_adapter"
 #define KEY_ACTIVE_PROFILE "active"
 #define KEY_COLORS "colors"
+#define KEY_BRIGHTNESS "brightness"
 #define KEY_GAMEPAD_KNOWN "pad_known"
 /* "radio" held a queue limit by default, which held the reports back. */
 #define KEY_RADIO_TIMING "radio2"
@@ -168,6 +169,17 @@ void settings_load_colors(light_color_t colors[CONTROLLER_MODE_COUNT])
 void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT])
 {
     save_blob(KEY_COLORS, colors, sizeof(light_color_t) * CONTROLLER_MODE_COUNT);
+}
+
+uint8_t settings_load_brightness(void)
+{
+    const uint8_t percent = load_byte(KEY_BRIGHTNESS, LIGHT_BRIGHTNESS_MAX);
+    return percent <= LIGHT_BRIGHTNESS_MAX ? percent : LIGHT_BRIGHTNESS_MAX;
+}
+
+void settings_save_brightness(uint8_t percent)
+{
+    save_byte(KEY_BRIGHTNESS, percent);
 }
 
 bool radio_timing_is_valid(radio_timing_t timing)

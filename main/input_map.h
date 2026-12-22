@@ -29,6 +29,11 @@ typedef enum {
     POINTER_SOURCE_COUNT
 } pointer_source_t;
 
+/** One value per stick, in percent of its full way. Stored in NVS as it is. */
+typedef struct {
+    uint8_t left, right;
+} stick_percent_t;
+
 typedef struct {
     bool buttons[WIIMOTE_BUTTON_COUNT];
     float axes[WIIMOTE_AXIS_COUNT];
@@ -98,6 +103,17 @@ const char *controller_mode_name(controller_mode_t mode);
 /** Share/Select + D-pad: left = remote, up = classic, right = nunchuk. */
 bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode);
 
+/** Below 1 percent there is nothing left to ignore: a DualShock 4 has steps of 0.8. */
+#define STICK_DEADZONE_MIN 1
+#define STICK_DEADZONE_MAX 50
+#define STICK_DEADZONE_DEFAULT 8
+
+/** How far the sticks are from the center, rounded up: a deadzone of this much hides it. */
+stick_percent_t sticks_deflection(const uni_gamepad_t *gp);
+/** Centers a stick inside its deadzone. The rest of the way still reaches the edge. */
+void sticks_apply_deadzones(uni_gamepad_t *gp, stick_percent_t deadzones);
+
+/** Expects sticks that went through sticks_apply_deadzones(). */
 void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
 
 /** Sideways, the tilt moves in steps of this many degrees; 0 = smoothly. */
