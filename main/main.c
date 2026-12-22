@@ -45,6 +45,7 @@
 #include "nvs.h"
 #include "sdkconfig.h"
 
+#include "gamepad_search.h"
 #include "input_map.h"
 #include "status_service.h"
 #include "wiimote.h"
@@ -80,6 +81,13 @@
 #define NVS_KEY_MODE "mode"
 #define NVS_KEY_BUTTON_MAP "buttons"
 #define NVS_KEY_TILT_STEP "tilt_step"
+#define NVS_KEY_GAMEPAD_KNOWN "pad_known"
+/* Page scan while waiting for a gamepad, in 0.625 ms: 22.5 ms every 320 ms.
+ * The normal 11 ms every 1.28 s is what WiimoteAnything uses. */
+#define WAITING_PAGE_SCAN_INTERVAL 0x0200
+#define WAITING_PAGE_SCAN_WINDOW 0x0024
+#define NORMAL_PAGE_SCAN_INTERVAL 0x0800
+#define NORMAL_PAGE_SCAN_WINDOW 0x0012
 /* Button presses retry a failed page at most this often. */
 #define RECONNECT_RETRY_MS 1000
 /* After the Wii dropped us (a game or homebrew app starting resets every
@@ -104,6 +112,12 @@ static uni_hid_device_t *s_pad;
 static bool s_wii_connected;
 static bool s_syncing;
 static bool s_scanning;
+static bool s_waiting_for_gamepad;
+static int64_t s_waiting_since_ms;
+/* A Bluetooth Classic gamepad was used before, so it can page us. BLE ones
+ * reconnect through the scan instead. -1 = not stored yet. */
+static int8_t s_gamepad_known = -1;
+static gamepad_search_t s_search;
 static uint8_t s_wii_leds;
 static bool s_rumble_on;
 static int64_t s_rumble_sent_ms;
@@ -157,11 +171,44 @@ static int64_t now_ms(void)
 
 /* ------------------------------------------------------ orchestration -- */
 
+static bool gamepad_is_connecting(void)
+{
+    static const bd_addr_t k_no_addr;
+    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
+        const uni_hid_device_t *d = uni_hid_device_get_instance_for_idx(i);
+        if (bd_addr_cmp(d->conn.btaddr, k_no_addr) != 0 && d->conn.state != UNI_BT_CONN_STATE_DEVICE_READY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A gamepad that reconnects pages us, so listen more often while waiting. */
+static void update_page_scan(bool waiting)
+{
+    if (waiting == s_waiting_for_gamepad) {
+        return;
+    }
+    s_waiting_for_gamepad = waiting;
+    if (waiting) {
+        s_waiting_since_ms = now_ms();
+        gap_set_page_scan_activity(WAITING_PAGE_SCAN_INTERVAL, WAITING_PAGE_SCAN_WINDOW);
+    } else if (!s_syncing) { /* The sync window has its own setting. */
+        gap_set_page_scan_activity(NORMAL_PAGE_SCAN_INTERVAL, NORMAL_PAGE_SCAN_WINDOW);
+    }
+}
+
 /* Inquiry for new gamepads only when there is no gamepad and no sync window.
  * Bonded gamepads reconnect by paging us, which needs no inquiry at all. */
 static void update_scanning(void)
 {
-    bool want = (s_pad == NULL) && !s_syncing;
+    const gamepad_search_input_t input = {
+        .waiting = s_pad == NULL && !s_syncing,
+        .known = s_gamepad_known > 0,
+        .connecting = gamepad_is_connecting(),
+    };
+    update_page_scan(input.waiting);
+    bool want = gamepad_search_update(&s_search, &input, now_ms());
     if (want == s_scanning) {
         return;
     }
@@ -204,6 +251,18 @@ static void start_sync(void)
     wiimote_sync();
 }
 
+static void save_gamepad_known(void)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_u8(nvs, NVS_KEY_GAMEPAD_KNOWN, s_gamepad_known > 0) == ESP_OK) {
+        nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+}
+
 static void forget_everything(void)
 {
     ESP_LOGW(TAG, "Forgetting the Wii and all gamepads");
@@ -214,6 +273,8 @@ static void forget_everything(void)
         s_pad = NULL;
     }
     uni_bt_del_keys_unsafe();
+    s_gamepad_known = 0;
+    save_gamepad_known();
     update_scanning();
 }
 
@@ -477,6 +538,10 @@ static void load_settings(void)
     if (nvs_get_u8(nvs, NVS_KEY_TILT_STEP, &step) == ESP_OK && step <= TILT_STEP_MAX) {
         s_tilt_step_deg = step;
     }
+    uint8_t known;
+    if (nvs_get_u8(nvs, NVS_KEY_GAMEPAD_KNOWN, &known) == ESP_OK) {
+        s_gamepad_known = known != 0;
+    }
     nvs_close(nvs);
 }
 
@@ -687,6 +752,10 @@ static void adapter_on_init_complete(void)
     status_service_init(&s_panel_callbacks);
 #endif
 
+    if (s_gamepad_known < 0) {
+        /* Older firmware did not store it, but it paired the gamepad before the Wii. */
+        s_gamepad_known = wiimote_has_paired_host();
+    }
     if (wiimote_has_paired_host()) {
         ESP_LOGI(TAG, "Ready. Press PS/Home on your gamepad; the adapter then connects to the Wii.");
     } else {
@@ -700,7 +769,6 @@ static void adapter_on_init_complete(void)
 
 static uni_error_t adapter_on_device_discovered(bd_addr_t addr, const char *name, uint16_t cod, uint8_t rssi)
 {
-    (void)addr;
     (void)rssi;
     if (s_pad != NULL) {
         return UNI_ERROR_IGNORE_DEVICE;
@@ -709,6 +777,11 @@ static uni_error_t adapter_on_device_discovered(bd_addr_t addr, const char *name
     if ((cod & UNI_BT_COD_MINOR_MASK) & UNI_BT_COD_MINOR_KEYBOARD_AND_MICE) {
         ESP_LOGI(TAG, "Ignoring keyboard/mouse %s", name ? name : "");
         return UNI_ERROR_IGNORE_DEVICE;
+    }
+    if (uni_hid_device_get_instance_for_address(addr) == NULL) {
+        /* Found by inquiry, so it is in pairing mode and may have dropped its
+         * link key. Pair again instead of trying ours first. */
+        gap_drop_link_key_for_bd_addr(addr);
     }
     return UNI_ERROR_SUCCESS;
 }
@@ -756,6 +829,12 @@ static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
     }
     s_pad = d;
     s_battery_sent = 0;
+    ESP_LOGI(TAG, "Gamepad took %lld ms to connect", (long long)(now_ms() - s_waiting_since_ms));
+    int8_t known = d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR;
+    if (s_gamepad_known != known) {
+        s_gamepad_known = known;
+        save_gamepad_known();
+    }
     ESP_LOGI(TAG, "Gamepad ready: %s, %s (%s, %s)", d->name, uni_gamepad_get_model_name(d->controller_type),
              bd_addr_to_str(d->conn.btaddr), d->conn.protocol == UNI_BT_CONN_PROTOCOL_BLE ? "BLE" : "Classic");
     if (d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR) {
@@ -898,6 +977,7 @@ static void tick(btstack_timer_source_t *ts)
         pad_rumble(true);
     }
 
+    update_scanning();
     tick_modes(now);
     if (s_save_settings_at_ms >= 0 && now >= s_save_settings_at_ms) {
         s_save_settings_at_ms = -1;

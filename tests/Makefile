@@ -8,11 +8,15 @@ SRCS := test_input_map.c ../main/input_map.c ../main/button_map.c ../main/adapte
 
 .PHONY: test clean
 
-test: test_input_map
+test: test_input_map test_gamepad_search
 	./test_input_map
+	./test_gamepad_search
 
 test_input_map: $(SRCS) ../main/input_map.h ../main/button_map.h
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(SRCS) -lm
 
+test_gamepad_search: test_gamepad_search.c ../main/gamepad_search.c ../main/gamepad_search.h
+	$(CC) $(CFLAGS) -I../main -o $@ test_gamepad_search.c ../main/gamepad_search.c
+
 clean:
-	rm -f test_input_map
+	rm -f test_input_map test_gamepad_search
