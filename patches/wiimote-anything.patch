@@ -1,0 +1,204 @@
+diff --git a/include/wiimote.h b/include/wiimote.h
+index 4a1495f..6fc74a6 100644
+--- a/include/wiimote.h
++++ b/include/wiimote.h
+@@ -135,6 +135,16 @@ esp_err_t wiimote_forget_host(void);
+  * setters, e.g. once per gamepad report. Thread-safe.
+  */
+ void wiimote_send_now(void);
++
++/** Counted since the previous wiimote_take_stats(). */
++typedef struct {
++    uint32_t reports;             /**< Input reports sent to the console. */
++    uint32_t button_changes;      /**< Button changes among them. */
++    uint32_t button_delay_us;     /**< From wiimote_set_button() to sending, summed. */
++    uint32_t button_delay_max_us;
++} wiimote_stats_t;
++
++void wiimote_take_stats(wiimote_stats_t *out);
+ /** The ESP32 is master of the console link (BTstack; false when unknown). */
+ bool wiimote_link_is_master(void);
+ /**
+diff --git a/src/wiimote.c b/src/wiimote.c
+index 3603725..14b994f 100644
+--- a/src/wiimote.c
++++ b/src/wiimote.c
+@@ -33,6 +33,8 @@ static int64_t s_sync_deadline_us;
+ static int64_t s_blink_us;
+ static bool s_blink_lit;
+ static TaskHandle_t s_task;
++static wiimote_stats_t s_stats;
++static int64_t s_button_us; /* oldest unsent button change; 0 = none */
+ 
+ static int16_t mapped_axis(const int16_t in[3], int8_t which)
+ {
+@@ -174,6 +176,8 @@ void wiimote_set_connected(bool up)
+     wiimote_lock();
+     if (s_proto != NULL) {
+         s_proto->link_up = up;
++        s_proto->urgent = false;
++        s_button_us = 0;
+         if (!up) {
+             s_proto->q_count = 0;
+             s_proto->q_head = 0;
+@@ -214,6 +218,30 @@ uint8_t wiimote_current_battery(void)
+     return level;
+ }
+ 
++void wiimote_note_report_sent(void)
++{
++    wiimote_lock();
++    s_stats.reports++;
++    if (s_button_us != 0) {
++        uint32_t delay = (uint32_t)(esp_timer_get_time() - s_button_us);
++        s_button_us = 0;
++        s_stats.button_changes++;
++        s_stats.button_delay_us += delay;
++        if (delay > s_stats.button_delay_max_us) {
++            s_stats.button_delay_max_us = delay;
++        }
++    }
++    wiimote_unlock();
++}
++
++void wiimote_take_stats(wiimote_stats_t *out)
++{
++    wiimote_lock();
++    *out = s_stats;
++    memset(&s_stats, 0, sizeof(s_stats));
++    wiimote_unlock();
++}
++
+ void wiimote_note_leds(uint8_t mask)
+ {
+     s_leds = mask;
+@@ -422,6 +450,9 @@ esp_err_t wiimote_set_button(wiimote_button_t button, bool pressed)
+     }
+     wiimote_lock();
+     wiimote_proto_set_button(s_proto, button, pressed);
++    if (s_proto->urgent && s_button_us == 0 && s_proto->link_up && s_proto->reporting) {
++        s_button_us = esp_timer_get_time();
++    }
+     wiimote_unlock();
+     return ESP_OK;
+ }
+diff --git a/src/wiimote_bt_btstack.inc b/src/wiimote_bt_btstack.inc
+index 585b9a8..156d45e 100644
+--- a/src/wiimote_bt_btstack.inc
++++ b/src/wiimote_bt_btstack.inc
+@@ -731,10 +731,10 @@ static void flush_reports(void)
+         if (!l2cap_can_send_packet_now(s_cid_interrupt)) {
+             wiimote_lock();
+             proto = wiimote_state();
+-            more_queued = proto->q_count > 0 || proto->read.active;
++            more_queued = proto->q_count > 0 || proto->read.active || (proto->reporting && proto->urgent);
+             wiimote_unlock();
+-            /* Only protocol replies (acks, status, memory reads) ask to be
+-             * woken up. Periodic input waits for the next timer tick, which
++            /* Only protocol replies (acks, status, memory reads) and button
++             * changes ask to be woken up. Periodic input waits for the next timer tick, which
+              * keeps the console link from monopolising the radio. */
+             if (more_queued) {
+                 l2cap_request_can_send_now_event(s_cid_interrupt);
+@@ -754,6 +754,9 @@ static void flush_reports(void)
+             break;
+         }
+         l2cap_send(s_cid_interrupt, pkt, (uint16_t)n);
++        if (pkt[1] >= 0x30) {
++            wiimote_note_report_sent();
++        }
+     }
+ 
+     if (have_outputs) {
+diff --git a/src/wiimote_internal.h b/src/wiimote_internal.h
+index 67dad66..eed033d 100644
+--- a/src/wiimote_internal.h
++++ b/src/wiimote_internal.h
+@@ -19,6 +19,8 @@ bool wiimote_ready(void);
+ void wiimote_set_connected(bool up);
+ bool wiimote_connected_flag(void);
+ uint8_t wiimote_current_battery(void);
++/** Backend: an input report went out. */
++void wiimote_note_report_sent(void);
+ void wiimote_note_leds(uint8_t mask);
+ void wiimote_note_rumble(bool on);
+ /** Backend: the discoverable window is closed (timeout, stop, or connection). */
+diff --git a/src/wiimote_proto.c b/src/wiimote_proto.c
+index 3cd5e79..431d0df 100644
+--- a/src/wiimote_proto.c
++++ b/src/wiimote_proto.c
+@@ -515,6 +515,7 @@ void wiimote_proto_set_button(wiimote_proto_t *proto, wiimote_button_t button, b
+     }
+     if (changed) {
+         proto->have_last_payload = false;
++        proto->urgent = true;
+     }
+ }
+ 
+@@ -703,6 +704,8 @@ int wiimote_proto_poll(wiimote_proto_t *proto, uint8_t *out, size_t cap, uint32_
+     uint8_t built[WIIMOTE_PKT_MAX];
+     int built_len;
+     uint8_t mode;
++    uint32_t elapsed;
++    bool due;
+     if (n > 0) {
+         return n;
+     }
+@@ -712,7 +715,9 @@ int wiimote_proto_poll(wiimote_proto_t *proto, uint8_t *out, size_t cap, uint32_
+     if (!proto->reporting || proto->reporting_suspended) {
+         return 0;
+     }
+-    if (proto->have_report_time && (uint32_t)(now_ms - proto->last_report_ms) < report_period_ms(proto)) {
++    elapsed = now_ms - proto->last_report_ms;
++    due = !proto->have_report_time || elapsed >= report_period_ms(proto);
++    if (!due && !proto->urgent) {
+         return 0;
+     }
+     mode = effective_mode(proto);
+@@ -720,8 +725,6 @@ int wiimote_proto_poll(wiimote_proto_t *proto, uint8_t *out, size_t cap, uint32_
+     if (built_len <= 0) {
+         return 0;
+     }
+-    proto->last_report_ms = now_ms;
+-    proto->have_report_time = true;
+     if (!proto->continuous && proto->have_last_payload &&
+         proto->last_payload_len == (uint8_t)(built_len - 2) &&
+         memcmp(proto->last_payload, built + 2, (size_t)(built_len - 2)) == 0 &&
+@@ -731,6 +734,13 @@ int wiimote_proto_poll(wiimote_proto_t *proto, uint8_t *out, size_t cap, uint32_
+     if ((size_t)built_len > cap) {
+         return 0;
+     }
++    if (due) {
++        /* Step by whole periods, so a late poll does not lower the rate. */
++        bool on_schedule = proto->have_report_time && elapsed < 2 * report_period_ms(proto);
++        proto->last_report_ms = on_schedule ? proto->last_report_ms + report_period_ms(proto) : now_ms;
++        proto->have_report_time = true;
++    }
++    proto->urgent = false;
+     memcpy(out, built, (size_t)built_len);
+     memcpy(proto->last_payload, built + 2, (size_t)(built_len - 2));
+     proto->last_payload_len = (uint8_t)(built_len - 2);
+diff --git a/src/wiimote_proto.h b/src/wiimote_proto.h
+index cb707e0..942d610 100644
+--- a/src/wiimote_proto.h
++++ b/src/wiimote_proto.h
+@@ -57,6 +57,7 @@ typedef struct {
+     int q_count;
+     uint32_t last_report_ms;
+     bool have_report_time;
++    bool urgent; /* a button changed: do not wait for the reporting period */
+     uint8_t last_payload[21];
+     uint8_t last_payload_len;
+     bool have_last_payload;
+diff --git a/tests/test_btstack_backend.c b/tests/test_btstack_backend.c
+index 90bbf41..2cc97a5 100644
+--- a/tests/test_btstack_backend.c
++++ b/tests/test_btstack_backend.c
+@@ -39,6 +39,7 @@ bool wiimote_ready(void) { return true; }
+ bool wiimote_connected_flag(void) { return g_connected; }
+ uint8_t wiimote_current_battery(void) { return 0xc0; }
+ void wiimote_note_leds(uint8_t mask) { g_leds_seen = mask; }
++void wiimote_note_report_sent(void) {}
+ void wiimote_note_rumble(bool on) { (void)on; }
+ void wiimote_note_sync_ended(void) { g_sync_ended++; }
+ void wiimote_set_connected(bool up)

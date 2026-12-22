@@ -48,6 +48,10 @@ typedef struct {
     swing_t swings[MOTION_SWING_AXES];
     float shake_left_s;
     pad_vector_t gravity;
+    pad_vector_t turn;      /**< Gyroscope without its bias, rad/s. */
+    pad_vector_t bias;
+    pad_vector_t rest_turn; /**< Slow average while looking for a rest. */
+    float rest_s;
     bool settled;
     bool has_gyro;
 } motion_t;
@@ -66,6 +70,7 @@ typedef struct {
 typedef struct {
     float x, y;
     float roll;
+    float pitch_rate, yaw_rate; /**< Smoothed gyroscope, rad/s. */
 } pointer_t;
 
 wiimote_extension_t controller_mode_extension(controller_mode_t mode);
@@ -90,8 +95,8 @@ wii_accel_raw_t accel_to_raw(wii_accel_t accel);
 
 void pointer_reset(pointer_t *pointer);
 /** Right stick, plus the gyroscope in Nunchuk mode. */
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t tilt,
-                    float dt_s);
+void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp,
+                    const motion_t *motion, float dt_s);
 /** The two ends of the sensor bar as the remote's camera sees them. */
 void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2]);
 

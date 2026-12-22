@@ -45,7 +45,18 @@
 /* Turning the gamepad this far (radians) moves the pointer half a screen. */
 #define GYRO_HALF_SCREEN_YAW 0.22f
 #define GYRO_HALF_SCREEN_PITCH 0.175f
-#define GYRO_DEADZONE 0.02f
+/* Below this speed (rad/s) movement fades out instead of stopping dead. */
+#define GYRO_FADE 0.03f
+/* Slow aiming is smoothed against tremor; from this speed on nothing is delayed. */
+#define GYRO_SMOOTHING_S 0.04f
+#define GYRO_DIRECT_SPEED 0.4f
+/* Lets a gamepad that is not held level turn the pointer at full speed. */
+#define YAW_RELAX 1.41f
+/* A gamepad lying still shows the gyroscope's own error. */
+#define REST_TOLERANCE 0.015f
+#define REST_MAX_BIAS 0.12f
+#define REST_AFTER_S 1.0f
+#define REST_SMOOTHING_S 0.5f
 #define ROLL_SMOOTHING_S 0.1f
 
 static float clampf(float value, float lo, float hi)
@@ -284,22 +295,42 @@ bool motion_is_shaking(const motion_t *motion)
     return motion->shake_left_s > 0.0f;
 }
 
+static void learn_bias(motion_t *motion, pad_vector_t raw_turn, float dt_s)
+{
+    const pad_vector_t off = add(raw_turn, scale(motion->rest_turn, -1.0f));
+    const float weight = clampf(dt_s / REST_SMOOTHING_S, 0.0f, 1.0f);
+    if (length(off) > REST_TOLERANCE || length(raw_turn) > REST_MAX_BIAS) {
+        motion->rest_turn = raw_turn;
+        motion->rest_s = 0.0f;
+        return;
+    }
+    motion->rest_turn = add(motion->rest_turn, scale(off, weight));
+    motion->rest_s += dt_s;
+    if (motion->rest_s >= REST_AFTER_S) {
+        const pad_vector_t error = add(motion->rest_turn, scale(motion->bias, -1.0f));
+        motion->bias = add(motion->bias, scale(error, weight));
+    }
+}
+
 bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s)
 {
     const pad_vector_t accel = accel_in_g(gp);
     const float size = length(accel);
     if (size == 0.0f) {
-        memset(motion, 0, sizeof(*motion));
+        *motion = (motion_t){.bias = motion->bias};
         return false;
     }
     if (!motion->settled) {
         motion->gravity = scale(accel, 1.0f / size);
         motion->settled = true;
     }
-    const pad_vector_t turn = {gp->gyro[0], gp->gyro[1], gp->gyro[2]};
-    if (length(turn) > 0.0f) {
+    const pad_vector_t raw_turn = {gp->gyro[0], gp->gyro[1], gp->gyro[2]};
+    if (length(raw_turn) > 0.0f) {
         motion->has_gyro = true;
+        learn_bias(motion, raw_turn, dt_s);
     }
+    const pad_vector_t turn = motion->has_gyro ? add(raw_turn, scale(motion->bias, -1.0f)) : raw_turn;
+    motion->turn = turn;
     /* Turning the gamepad turns gravity the other way: the gyroscope follows
      * a tilt at once and does not feel shakes. */
     const pad_vector_t g = motion->gravity;
@@ -328,7 +359,7 @@ pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp)
      * little. A remote is longer: give it what its far end would feel. Roll
      * is left out, since that is how sideways games steer; only a roll to
      * and fro counts, as a shake. */
-    const pad_vector_t swing = {-gp->gyro[1], gp->gyro[0], 0.0f};
+    const pad_vector_t swing = {-motion->turn.y, motion->turn.x, 0.0f};
     const pad_vector_t shake = add(scale(beyond(push, SHAKE_DEADZONE_G), SHAKE_GAIN),
                                    scale(beyond(swing, SWING_DEADZONE), SWING_GAIN_G));
     return add(motion->gravity, shake);
@@ -368,9 +399,30 @@ void pointer_reset(pointer_t *pointer)
     memset(pointer, 0, sizeof(*pointer));
 }
 
-static float gyro_rate(float rad_per_s)
+/* Turning left or right as seen in the room: gravity tells which way is up,
+ * however far the gamepad leans back. */
+static float yaw_rate(const motion_t *motion)
 {
-    return fabsf(rad_per_s) < GYRO_DEADZONE ? 0.0f : rad_per_s;
+    const float world = motion->turn.y * motion->gravity.y + motion->turn.z * motion->gravity.z;
+    const float local = sqrtf(motion->turn.y * motion->turn.y + motion->turn.z * motion->turn.z);
+    return copysignf(fminf(fabsf(world) * YAW_RELAX, local), world);
+}
+
+static void update_aim(pointer_t *pointer, const motion_t *motion, float dt_s)
+{
+    /* Right-handed: +pitch is nose up, +yaw turns left. */
+    const float pitch = motion->turn.x;
+    const float yaw = yaw_rate(motion);
+    const float speed = sqrtf(pitch * pitch + yaw * yaw);
+    const float smoothing_s = GYRO_SMOOTHING_S * clampf(1.0f - speed / GYRO_DIRECT_SPEED, 0.0f, 1.0f);
+    const float weight = dt_s > 0.0f ? dt_s / (dt_s + smoothing_s) : 0.0f;
+    pointer->pitch_rate += (pitch - pointer->pitch_rate) * weight;
+    pointer->yaw_rate += (yaw - pointer->yaw_rate) * weight;
+
+    const float smooth_speed = hypotf(pointer->pitch_rate, pointer->yaw_rate);
+    const float fade = clampf(smooth_speed / GYRO_FADE, 0.0f, 1.0f);
+    pointer->y += pointer->pitch_rate * fade * dt_s / GYRO_HALF_SCREEN_PITCH;
+    pointer->x -= pointer->yaw_rate * fade * dt_s / GYRO_HALF_SCREEN_YAW;
 }
 
 static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
@@ -385,8 +437,8 @@ static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
     pointer->roll += delta * clampf(dt_s / ROLL_SMOOTHING_S, 0.0f, 1.0f);
 }
 
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t tilt,
-                    float dt_s)
+void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp,
+                    const motion_t *motion, float dt_s)
 {
     float x, y;
     stick(gp->axis_rx, gp->axis_ry, &x, &y);
@@ -395,13 +447,13 @@ void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepa
     pointer->y += y * fabsf(y) * POINTER_STICK_SPEED * dt_s;
 
     if (mode == CONTROLLER_MODE_NUNCHUK) {
-        /* Right-handed: +pitch is nose up, +yaw turns left. */
-        pointer->y += gyro_rate(gp->gyro[0]) * dt_s / GYRO_HALF_SCREEN_PITCH;
-        pointer->x -= gyro_rate(gp->gyro[1]) * dt_s / GYRO_HALF_SCREEN_YAW;
+        update_aim(pointer, motion, dt_s);
     }
     pointer->x = clampf(pointer->x, -POINTER_LIMIT, POINTER_LIMIT);
     pointer->y = clampf(pointer->y, -POINTER_LIMIT, POINTER_LIMIT);
-    update_roll(pointer, tilt, dt_s);
+    if (motion->settled) {
+        update_roll(pointer, map_accel(mode, motion->gravity), dt_s);
+    }
 }
 
 void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2])

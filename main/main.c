@@ -125,6 +125,17 @@ static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
 static motion_t s_motion;
 static int64_t s_motion_us;
+
+/* Timing for the phone panel, measured once a second. */
+#define TIMING_WINDOW_MS 1000
+static struct {
+    int64_t since_ms;
+    uint32_t gamepad_reports;
+    uint16_t gamepad_rate_hz;
+    uint16_t wii_rate_hz;
+    uint32_t button_delay_us;
+    uint32_t button_delay_max_us;
+} s_timing = {.button_delay_us = ADAPTER_DELAY_UNKNOWN, .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
 static int64_t s_combo_since_ms = -1;
 
 static btstack_timer_source_t s_tick;
@@ -391,17 +402,15 @@ static void update_motion(const uni_gamepad_t *gp)
     if (dt_s > 0.1f) {
         dt_s = 0.1f;
     }
-    wii_accel_t tilt = {0.0f, 0.0f, 1.0f};
-    wii_accel_t accel = tilt;
+    wii_accel_t accel = {0.0f, 0.0f, 1.0f};
     if (motion_update(&s_motion, gp, dt_s)) {
-        tilt = map_accel(s_mode, s_motion.gravity);
         /* A shake becomes one clean, full gesture, added in send_accel(). */
-        accel = motion_is_shaking(&s_motion) ? tilt : map_accel(s_mode, motion_accel(&s_motion, gp));
+        accel = map_accel(s_mode, motion_is_shaking(&s_motion) ? s_motion.gravity : motion_accel(&s_motion, gp));
     }
     if (gp->buttons & BUTTON_THUMB_R) {
         pointer_reset(&s_pointer);
     } else {
-        pointer_update(&s_pointer, s_mode, gp, tilt, dt_s);
+        pointer_update(&s_pointer, s_mode, gp, &s_motion, dt_s);
     }
     send_accel(gp, accel);
     send_pointer();
@@ -512,6 +521,25 @@ static uint8_t battery_percent(void)
     return (uint8_t)(percent > 100 ? 100 : percent);
 }
 
+static void measure_timing(int64_t now)
+{
+    const int64_t elapsed = now - s_timing.since_ms;
+    if (elapsed < TIMING_WINDOW_MS) {
+        return;
+    }
+    wiimote_stats_t wii;
+    wiimote_take_stats(&wii);
+    s_timing.gamepad_rate_hz = (uint16_t)(s_timing.gamepad_reports * 1000 / elapsed);
+    s_timing.wii_rate_hz = (uint16_t)(wii.reports * 1000 / elapsed);
+    /* Without a button press, keep showing the last measurement. */
+    if (wii.button_changes > 0) {
+        s_timing.button_delay_us = wii.button_delay_us / wii.button_changes;
+        s_timing.button_delay_max_us = wii.button_delay_max_us;
+    }
+    s_timing.gamepad_reports = 0;
+    s_timing.since_ms = now;
+}
+
 static void panel_get_status(adapter_status_t *out)
 {
     *out = (adapter_status_t){
@@ -526,6 +554,10 @@ static void panel_get_status(adapter_status_t *out)
         .wii_drops = s_wii_drops,
         .gamepad_drops = s_gamepad_drops,
         .free_heap_kb = (uint16_t)(esp_get_free_heap_size() / 1024),
+        .gamepad_rate_hz = s_timing.gamepad_rate_hz,
+        .wii_rate_hz = s_timing.wii_rate_hz,
+        .button_delay_us = s_timing.button_delay_us,
+        .button_delay_max_us = s_timing.button_delay_max_us,
     };
 }
 
@@ -661,6 +693,7 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
     }
     const uni_gamepad_t *gp = &ctl->gamepad;
 
+    s_timing.gamepad_reports++;
     s_gamepad = *gp;
     s_gamepad_battery = ctl->battery;
 
@@ -775,6 +808,7 @@ static void tick(btstack_timer_source_t *ts)
 
     tick_modes(now);
 #if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
+    measure_timing(now);
     status_service_tick(now);
 #endif
     if (s_pad != NULL) {

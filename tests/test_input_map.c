@@ -195,7 +195,10 @@ static void test_wrist_twist(float hz, float swing_rad, bool expect_shake)
 
 static void test_pointer(void)
 {
-    const wii_accel_t idle = {0, 0, 1};
+    uni_gamepad_t none = {0};
+    /* Turn right (-yaw) and up (+pitch). */
+    const motion_t turning = {.gravity = {0, 1, 0}, .turn = {1.0f, -1.0f, 0}, .settled = true};
+    const motion_t still = {.gravity = {0, 1, 0}, .settled = true};
     pointer_t p;
     ir_dot_t dots[2];
     pointer_reset(&p);
@@ -204,24 +207,85 @@ static void test_pointer(void)
     pointer_to_dots(&p, CONTROLLER_MODE_CLASSIC, dots);
     CHECK(!dots[0].visible && !dots[1].visible);
 
-    /* Turn right (-yaw) and up (+pitch): bar goes left and down in the camera. */
-    uni_gamepad_t gyro = {.gyro = {1.0f, -1.0f, 0}};
-    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &gyro, idle, 0.1f);
+    /* The bar goes left and down in the camera. */
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &turning, 0.1f);
     CHECK(p.x > 0.3f && p.y > 0.3f);
     pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, dots);
     CHECK(dots[0].x + dots[1].x < 1024 && dots[0].y < 384);
 
     pointer_reset(&p);
-    pointer_update(&p, CONTROLLER_MODE_REMOTE, &gyro, idle, 0.1f);
+    pointer_update(&p, CONTROLLER_MODE_REMOTE, &none, &turning, 0.1f);
     CHECK(p.x == 0 && p.y == 0); /* no gyro pointing sideways */
 
     uni_gamepad_t stick = {.axis_rx = 511, .axis_ry = -511};
     for (int i = 0; i < 500; i++) {
-        pointer_update(&p, CONTROLLER_MODE_REMOTE, &stick, idle, 0.02f);
+        pointer_update(&p, CONTROLLER_MODE_REMOTE, &stick, &still, 0.02f);
     }
     CHECK(p.x > 1.0f && p.x < 1.3f && p.y > 1.0f);
     pointer_to_dots(&p, CONTROLLER_MODE_REMOTE, dots);
     CHECK(dots[0].visible && dots[1].visible);
+}
+
+/* Leaning the gamepad back must not slow down turning left and right. */
+static void test_leaning_back(void)
+{
+    const float lean = 0.7f;
+    const motion_t m = {.gravity = {0, cosf(lean), -sinf(lean)}, .settled = true,
+                        .turn = {0, -cosf(lean), sinf(lean)}};
+    const uni_gamepad_t none = {0};
+    pointer_t p;
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.1f);
+    CHECK(NEAR(p.x, 0.1f / 0.22f) && NEAR(p.y, 0.0f));
+}
+
+/* A crawl still moves the pointer, and a biased gyroscope at rest stops moving it. */
+static void test_slow_aim_and_bias(void)
+{
+    const uni_gamepad_t none = {0};
+    const motion_t crawl = {.gravity = {0, 1, 0}, .turn = {0, -0.015f, 0}, .settled = true};
+    pointer_t p;
+    pointer_reset(&p);
+    for (int i = 0; i < 200; i++) {
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &crawl, 0.005f);
+    }
+    CHECK(p.x > 0.02f);
+
+    motion_t m = {0};
+    uni_gamepad_t rest = {.accel = {0, G, 0}, .gyro = {0.03f, -0.05f, 0.01f}};
+    for (int i = 0; i < 1000; i++) {
+        motion_update(&m, &rest, 0.004f);
+    }
+    CHECK(fabsf(m.turn.x) < 0.001f && fabsf(m.turn.y) < 0.001f);
+    pointer_reset(&p);
+    for (int i = 0; i < 2500; i++) {
+        motion_update(&m, &rest, 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+    }
+    CHECK(fabsf(p.x) < 0.005f && fabsf(p.y) < 0.005f);
+}
+
+/* A button goes out at once; everything else keeps a steady 100 per second. */
+static void test_report_timing(void)
+{
+    const uint8_t continuous[] = {0x12, 0x04, 0x31};
+    wiimote_proto_t proto;
+    uint8_t pkt[32];
+    int sent = 0;
+    wiimote_proto_init(&proto, WIIMOTE_EXT_NONE, 0xc0);
+    proto.link_up = true;
+    wiimote_proto_handle_output(&proto, continuous, sizeof(continuous));
+    CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1000) > 0);
+    CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1001) == 0);
+    wiimote_proto_set_button(&proto, WIIMOTE_BUTTON_A, true);
+    CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1002) > 0 && (pkt[3] & 0x08) != 0);
+    wiimote_proto_set_button(&proto, WIIMOTE_BUTTON_A, true);
+    CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1003) == 0);
+    /* Polled every 4 ms, which does not divide the 10 ms period. */
+    for (uint32_t t = 2000; t < 3000; t += 4) {
+        sent += wiimote_proto_poll(&proto, pkt, sizeof(pkt), t) > 0;
+    }
+    CHECK(sent >= 99 && sent <= 101);
 }
 
 static bool saw_status(wiimote_proto_t *proto, bool plugged)
@@ -251,15 +315,19 @@ static void test_swap_is_announced(void)
 
 static void test_status(void)
 {
-    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 3, 75, 1, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0};
+    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 3, 75, 1, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0,
+                                                   62, 100, 12, 0xff};
     adapter_status_t a = {.mode = CONTROLLER_MODE_NUNCHUK, .gamepad_connected = true, .wii_connected = true,
                           .battery_percent = 75, .player_leds = 1, .wii_disconnect_reason = 0x15,
-                          .uptime_s = 0x01020304, .wii_drops = 2, .gamepad_drops = 256, .free_heap_kb = 100};
+                          .uptime_s = 0x01020304, .wii_drops = 2, .gamepad_drops = 256, .free_heap_kb = 100,
+                          .gamepad_rate_hz = 248, .wii_rate_hz = 100, .button_delay_us = 1234,
+                          .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
     adapter_status_t b = a;
     uint8_t packed[ADAPTER_STATUS_SIZE];
     adapter_status_pack(&a, packed);
     CHECK(memcmp(packed, expected, sizeof(packed)) == 0);
     b.uptime_s++;
+    b.wii_rate_hz++;
     CHECK(!adapter_status_differs(&a, &b));
     b.syncing = true;
     CHECK(adapter_status_differs(&a, &b));
@@ -281,6 +349,9 @@ int main(void)
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */
     test_wrist_twist(0.7f, 0.5f, false);  /* steering left and right */
     test_pointer();
+    test_leaning_back();
+    test_slow_aim_and_bias();
+    test_report_timing();
     test_swap_is_announced();
     test_status();
     printf(g_fails ? "%d checks failed\n" : "all input map tests passed\n", g_fails);
