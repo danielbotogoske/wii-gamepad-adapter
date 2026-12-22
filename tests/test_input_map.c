@@ -19,6 +19,8 @@ static int g_fails;
 
 static const float G = UNI_STANDARD_GRAVITY;
 
+static button_map_t k_map;
+
 static int pressed_count(const wii_input_t *in)
 {
     int n = 0;
@@ -32,7 +34,7 @@ static void test_classic_does_not_mirror(void)
 {
     uni_gamepad_t gp = {.dpad = DPAD_UP, .buttons = BUTTON_A, .misc_buttons = MISC_BUTTON_START};
     wii_input_t in;
-    map_inputs(CONTROLLER_MODE_CLASSIC, &gp, &in);
+    map_inputs(&k_map, CONTROLLER_MODE_CLASSIC, &gp, &in);
     CHECK(in.buttons[WIIMOTE_BUTTON_CLASSIC_UP] && in.buttons[WIIMOTE_BUTTON_CLASSIC_B] &&
           in.buttons[WIIMOTE_BUTTON_CLASSIC_PLUS]);
     CHECK(pressed_count(&in) == 3);
@@ -54,9 +56,9 @@ static void test_sideways_dpad(void)
         wii_input_t in;
         uni_gamepad_t dpad = {.dpad = cases[i].dpad};
         uni_gamepad_t stick = {.axis_x = cases[i].x, .axis_y = cases[i].y};
-        map_inputs(CONTROLLER_MODE_REMOTE, &dpad, &in);
+        map_inputs(&k_map, CONTROLLER_MODE_REMOTE, &dpad, &in);
         CHECK(in.buttons[cases[i].expected] && pressed_count(&in) == 1);
-        map_inputs(CONTROLLER_MODE_REMOTE, &stick, &in);
+        map_inputs(&k_map, CONTROLLER_MODE_REMOTE, &stick, &in);
         CHECK(in.buttons[cases[i].expected] && pressed_count(&in) == 1);
     }
 }
@@ -65,7 +67,7 @@ static void test_nunchuk(void)
 {
     uni_gamepad_t gp = {.buttons = BUTTON_TRIGGER_L | BUTTON_SHOULDER_L | BUTTON_A, .axis_y = -512};
     wii_input_t in;
-    map_inputs(CONTROLLER_MODE_NUNCHUK, &gp, &in);
+    map_inputs(&k_map, CONTROLLER_MODE_NUNCHUK, &gp, &in);
     CHECK(in.buttons[WIIMOTE_BUTTON_NUNCHUK_Z] && in.buttons[WIIMOTE_BUTTON_NUNCHUK_C] &&
           in.buttons[WIIMOTE_BUTTON_A] && pressed_count(&in) == 3);
     CHECK(NEAR(in.axes[WIIMOTE_AXIS_NUNCHUK_Y], 1.0f));
@@ -89,7 +91,7 @@ static void test_shortcut(void)
 
 static wii_accel_t sense(controller_mode_t mode, motion_t *motion, const uni_gamepad_t *gp)
 {
-    return motion_update(motion, gp, 0.005f) ? map_accel(mode, motion_accel(motion, gp)) : (wii_accel_t){0, 0, 1};
+    return motion_update(motion, gp, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode))) : (wii_accel_t){0, 0, 1};
 }
 
 static void test_accel(void)
@@ -123,7 +125,7 @@ static void test_tilt(bool with_gyro, float turn_s, float tolerance)
         uni_gamepad_t gp = {.accel = {-G * sinf(angle), G * cosf(angle), 0}};
         /* Right side down is a clockwise roll: negative around +z. */
         gp.gyro[2] = with_gyro && t > 0.0f && t < turn_s ? -rate : 0.0f;
-        worst = fmaxf(worst, fabsf(sense(CONTROLLER_MODE_REMOTE, &m, &gp).y - expected));
+        worst = fmaxf(worst, fabsf(sense(CONTROLLER_MODE_NUNCHUK, &m, &gp).x + expected));
     }
     if (worst > tolerance) {
         printf("tilt in %.2f s, gyro %d: off by %.3f g\n", (double)turn_s, with_gyro, (double)worst);
@@ -142,6 +144,47 @@ static void test_hand_tremor_is_quiet(void)
     }
 }
 
+/* Trembling by 1.5 degrees around any angle, step edges included: at most one change. */
+static void test_tilt_does_not_flicker(void)
+{
+    const float degree = (float)M_PI / 180.0f;
+    for (float center = -60.0f; center <= 60.0f; center += 0.5f) {
+        motion_t m = {0};
+        int changes = 0;
+        int16_t before = 0;
+        for (int i = 0; i < 600; i++) {
+            const float turn = 2.0f * (float)M_PI * 6.0f;
+            const float t = (float)i * 0.005f;
+            const float roll = (center + 1.5f * sinf(turn * t)) * degree;
+            uni_gamepad_t gp = {.accel = {-G * sinf(roll), G * cosf(roll), 0},
+                                .gyro = {0, 0, -1.5f * degree * turn * cosf(turn * t)}};
+            const int16_t y = accel_to_raw(sense(CONTROLLER_MODE_REMOTE, &m, &gp)).y;
+            changes += i > 0 && y != before;
+            before = y;
+        }
+        CHECK(changes <= 1);
+        const float shown = asinf(((float)before - 512.0f) / 106.0f) / degree;
+        CHECK(fabsf(shown + center) < 5.5f);
+    }
+}
+
+/* Slowly tilting from side to side walks through every step, each one distinct. */
+static void test_tilt_steps(void)
+{
+    motion_t m = {0};
+    int steps = 0;
+    int16_t before = -1;
+    for (int i = 0; i <= 1200; i++) {
+        const float roll = (-60.0f + 0.1f * (float)i) * (float)M_PI / 180.0f;
+        uni_gamepad_t gp = {.accel = {-G * sinf(roll), G * cosf(roll), 0}, .gyro = {0, 0, -0.349f}};
+        const int16_t y = accel_to_raw(sense(CONTROLLER_MODE_REMOTE, &m, &gp)).y;
+        CHECK(before < 0 || y <= before);
+        steps += y != before;
+        before = y;
+    }
+    CHECK(steps >= 23 && steps <= 26);
+}
+
 /* Peak distance from 1 g, and what is left of the tilt afterwards. */
 static void test_light_shakes(void)
 {
@@ -152,7 +195,8 @@ static void test_light_shakes(void)
         uni_gamepad_t gp = {.accel = {0, G * (1.0f + 0.8f * wave), 0}};
         push_peak = fmaxf(push_peak, sense(CONTROLLER_MODE_REMOTE, &m, &gp).z - 1.0f);
     }
-    CHECK(push_peak > 1.6f);
+    CHECK(push_peak > 1.1f);
+    CHECK(motion_is_shaking(&m)); /* and the full gesture takes over */
     CHECK(m.gravity.y > 0.99f);
     m = (motion_t){0};
     for (int i = 0; i < 200; i++) {
@@ -288,6 +332,43 @@ static void test_report_timing(void)
     CHECK(sent >= 99 && sent <= 101);
 }
 
+static void test_remapping(void)
+{
+    button_map_t map;
+    wii_input_t in;
+    const uni_gamepad_t r1 = {.buttons = BUTTON_SHOULDER_R};
+    const uni_gamepad_t half_l2 = {.brake = 512};
+    button_map_reset_all(&map);
+    CHECK(button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_R1, ACTION_TWO));
+    map_inputs(&map, CONTROLLER_MODE_REMOTE, &r1, &in);
+    CHECK(in.buttons[WIIMOTE_BUTTON_TWO] && !in.shake && pressed_count(&in) == 1);
+    /* Other modes keep theirs. */
+    map_inputs(&map, CONTROLLER_MODE_NUNCHUK, &r1, &in);
+    CHECK(in.shake && pressed_count(&in) == 0);
+    /* The analog value follows the trigger, not the action. */
+    CHECK(button_map_set(&map, CONTROLLER_MODE_CLASSIC, PAD_L2, ACTION_R));
+    map_inputs(&map, CONTROLLER_MODE_CLASSIC, &half_l2, &in);
+    CHECK(NEAR(in.axes[WIIMOTE_AXIS_CLASSIC_RT], 0.5f) && in.axes[WIIMOTE_AXIS_CLASSIC_LT] == 0.0f);
+    CHECK(pressed_count(&in) == 0);
+    CHECK(button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_R1, ACTION_NONE));
+    map_inputs(&map, CONTROLLER_MODE_REMOTE, &r1, &in);
+    CHECK(pressed_count(&in) == 0 && !in.shake);
+
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_R1, ACTION_C));
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_CLASSIC, PAD_R1, ACTION_SHAKE));
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_COUNT, PAD_R1, ACTION_A));
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_BUTTON_COUNT, ACTION_A));
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_R1, 200));
+    map.actions[CONTROLLER_MODE_REMOTE][PAD_R1] = 200;
+    map.actions[CONTROLLER_MODE_REMOTE][PAD_L1] = ACTION_A;
+    button_map_repair(&map);
+    CHECK(map.actions[CONTROLLER_MODE_REMOTE][PAD_R1] == ACTION_SHAKE);
+    CHECK(map.actions[CONTROLLER_MODE_REMOTE][PAD_L1] == ACTION_A);
+    button_map_reset(&map, CONTROLLER_MODE_REMOTE);
+    CHECK(map.actions[CONTROLLER_MODE_REMOTE][PAD_L1] == ACTION_NONE);
+    CHECK(map.actions[CONTROLLER_MODE_CLASSIC][PAD_L2] == ACTION_R);
+}
+
 static bool saw_status(wiimote_proto_t *proto, bool plugged)
 {
     uint8_t pkt[32];
@@ -335,6 +416,8 @@ static void test_status(void)
 
 int main(void)
 {
+    button_map_reset_all(&k_map);
+    test_remapping();
     test_classic_does_not_mirror();
     test_sideways_dpad();
     test_nunchuk();
@@ -344,6 +427,8 @@ int main(void)
     test_tilt(true, 0.2f, 0.05f);
     test_tilt(false, 1.0f, 0.15f);
     test_hand_tremor_is_quiet();
+    test_tilt_does_not_flicker();
+    test_tilt_steps();
     test_light_shakes();
     test_wrist_twist(3.0f, 0.35f, true);  /* the shake that games missed */
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */

@@ -9,20 +9,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "controller/uni_gamepad.h"
-#include "wiimote_ids.h"
-
-/** What the Wii sees. The values are stored in NVS: do not renumber. */
-typedef enum {
-    CONTROLLER_MODE_REMOTE = 0, /**< Wii Remote alone, held sideways. */
-    CONTROLLER_MODE_CLASSIC,    /**< Wii Remote + Classic Controller. */
-    CONTROLLER_MODE_NUNCHUK,    /**< Wii Remote + Nunchuk. */
-    CONTROLLER_MODE_COUNT
-} controller_mode_t;
+#include "button_map.h"
 
 typedef struct {
     bool buttons[WIIMOTE_BUTTON_COUNT];
     float axes[WIIMOTE_AXIS_COUNT];
+    bool shake;
+    bool shake_nunchuk;
+    bool center_pointer;
 } wii_input_t;
 
 /** Wii Remote axes: +x left, +y towards the player, +z up. In g. */
@@ -52,6 +46,7 @@ typedef struct {
     pad_vector_t bias;
     pad_vector_t rest_turn; /**< Slow average while looking for a rest. */
     float rest_s;
+    float roll_step, pitch_step; /**< Tilt held in firm steps, rad. */
     bool settled;
     bool has_gyro;
 } motion_t;
@@ -79,14 +74,16 @@ const char *controller_mode_name(controller_mode_t mode);
 /** Share/Select + D-pad: left = remote, up = classic, right = nunchuk. */
 bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode);
 
-void map_inputs(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
+void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
 
 /** Follows the gamepad's tilt with gyroscope and accelerometer. False when it has no sensors. */
 bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s);
 /** To-and-fro movement seen just now, wrist twists included. */
 bool motion_is_shaking(const motion_t *motion);
-/** Steady tilt plus an amplified shake, so a small flick is enough. */
-pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp);
+/** Which way is up. Sideways it moves in firm steps, so a trembling hand does not flicker. */
+pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode);
+/** The tilt plus an amplified shake, so a small flick is enough. */
+pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_vector_t tilt);
 /** Turns a gamepad acceleration into the remote's axes for the way it is held. */
 wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel);
 /** A shake gesture for a button: what to add to the accelerometer at time t. */

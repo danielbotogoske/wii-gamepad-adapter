@@ -6,18 +6,33 @@
 #include <stdint.h>
 
 #include "adapter_status.h"
+#include "button_map.h"
 
 /** First byte written to the command characteristic. */
 typedef enum {
     STATUS_COMMAND_SET_MODE = 1, /**< Second byte: controller_mode_t. */
     STATUS_COMMAND_SYNC = 2,     /**< Open the Wii sync window. */
+    STATUS_COMMAND_SET_BUTTON = 3, /**< Mode, pad_button_t, wii_action_t. Applies at once. */
+    STATUS_COMMAND_RESET_BUTTONS = 4, /**< Mode: back to its default buttons. */
 } status_command_t;
+
+/**
+ * Reading the status characteristic returns the status, this byte, and the
+ * button map (modes x buttons). Notifications carry the status alone. A
+ * characteristic of its own would be hidden from phones that remember the old
+ * service.
+ */
+#define STATUS_BUTTON_MAP_VERSION 1
 
 typedef struct {
     void (*get_status)(adapter_status_t *out);
     /** Returns false when the mode does not exist. */
     bool (*set_mode)(uint8_t mode);
     void (*start_sync)(void);
+    const button_map_t *(*get_button_map)(void);
+    /** These return false when an argument does not exist. */
+    bool (*set_button)(uint8_t mode, uint8_t button, uint8_t action);
+    bool (*reset_buttons)(uint8_t mode);
 } status_service_callbacks_t;
 
 /** Call once Bluetooth is up (after sm_init). */

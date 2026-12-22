@@ -72,11 +72,13 @@
 #define MODE_COMBO_HOLD_MS 1000
 /* The extension stays unplugged this long, so the console notices the swap. */
 #define EXTENSION_SWAP_MS 500
+#define SAVE_MAP_DELAY_MS 1500
 #define MODE_PULSE_ON_MS 150
 #define MODE_PULSE_PERIOD_MS 400
 #define IR_DOT_SIZE 3
 #define NVS_NAMESPACE "wii_adapter"
 #define NVS_KEY_MODE "mode"
+#define NVS_KEY_BUTTON_MAP "buttons"
 /* Button presses retry a failed page at most this often. */
 #define RECONNECT_RETRY_MS 1000
 /* After the Wii dropped us (a game or homebrew app starting resets every
@@ -123,6 +125,10 @@ static int64_t s_plug_extension_at_ms = -1;
 static int s_mode_pulses_left;
 static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
+static button_map_t s_button_map;
+/* When to store an edited map; -1 = nothing to store. */
+static int64_t s_save_map_at_ms = -1;
+static wii_input_t s_input; /* Last input sent. */
 static motion_t s_motion;
 static int64_t s_motion_us;
 
@@ -348,26 +354,25 @@ static const wiimote_callbacks_t s_wm_callbacks = {
 
 static void send_buttons(const uni_gamepad_t *gp)
 {
-    wii_input_t input;
-    map_inputs(s_mode, gp, &input);
+    map_inputs(&s_button_map, s_mode, gp, &s_input);
     for (int i = 0; i < WIIMOTE_BUTTON_COUNT; i++) {
-        wiimote_set_button((wiimote_button_t)i, input.buttons[i]);
+        wiimote_set_button((wiimote_button_t)i, s_input.buttons[i]);
     }
     for (int i = 0; i < WIIMOTE_AXIS_COUNT; i++) {
-        wiimote_set_axis((wiimote_axis_t)i, input.axes[i]);
+        wiimote_set_axis((wiimote_axis_t)i, s_input.axes[i]);
     }
 }
 
-static void send_accel(const uni_gamepad_t *gp, wii_accel_t accel)
+static void send_accel(wii_accel_t accel)
 {
     const float shake = shake_offset_g(now_ms());
     wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
-    if (s_mode != CONTROLLER_MODE_CLASSIC && ((gp->buttons & BUTTON_SHOULDER_R) || motion_is_shaking(&s_motion))) {
+    if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || motion_is_shaking(&s_motion))) {
         accel.x += shake;
         accel.z += shake;
     }
-    if (s_mode == CONTROLLER_MODE_NUNCHUK && (gp->buttons & BUTTON_THUMB_L)) {
+    if (s_input.shake_nunchuk) {
         nunchuk.x += shake;
         nunchuk.z += shake;
     }
@@ -405,14 +410,15 @@ static void update_motion(const uni_gamepad_t *gp)
     wii_accel_t accel = {0.0f, 0.0f, 1.0f};
     if (motion_update(&s_motion, gp, dt_s)) {
         /* A shake becomes one clean, full gesture, added in send_accel(). */
-        accel = map_accel(s_mode, motion_is_shaking(&s_motion) ? s_motion.gravity : motion_accel(&s_motion, gp));
+        const pad_vector_t tilt = motion_tilt(&s_motion, s_mode);
+        accel = map_accel(s_mode, motion_is_shaking(&s_motion) ? tilt : motion_accel(&s_motion, gp, tilt));
     }
-    if (gp->buttons & BUTTON_THUMB_R) {
+    if (s_input.center_pointer) {
         pointer_reset(&s_pointer);
     } else {
         pointer_update(&s_pointer, s_mode, gp, &s_motion, dt_s);
     }
-    send_accel(gp, accel);
+    send_accel(accel);
     send_pointer();
 }
 
@@ -449,6 +455,38 @@ static void save_mode(controller_mode_t mode)
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Could not save the mode: %s", esp_err_to_name(err));
+    }
+}
+
+static void load_button_map(void)
+{
+    button_map_t stored;
+    size_t size = sizeof(stored);
+    nvs_handle_t nvs;
+    button_map_reset_all(&s_button_map);
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
+        return;
+    }
+    if (nvs_get_blob(nvs, NVS_KEY_BUTTON_MAP, &stored, &size) == ESP_OK && size == sizeof(stored)) {
+        s_button_map = stored;
+        button_map_repair(&s_button_map);
+    }
+    nvs_close(nvs);
+}
+
+static void save_button_map(void)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(nvs, NVS_KEY_BUTTON_MAP, &s_button_map, sizeof(s_button_map));
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not save the button map: %s", esp_err_to_name(err));
     }
 }
 
@@ -570,10 +608,38 @@ static bool panel_set_mode(uint8_t mode)
     return true;
 }
 
+static bool panel_set_button(uint8_t mode, uint8_t button, uint8_t action)
+{
+    if (!button_map_set(&s_button_map, mode, button, action)) {
+        return false;
+    }
+    /* The next gamepad report already uses it; storing can wait for a pause. */
+    s_save_map_at_ms = now_ms() + SAVE_MAP_DELAY_MS;
+    return true;
+}
+
+static bool panel_reset_buttons(uint8_t mode)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    button_map_reset(&s_button_map, (controller_mode_t)mode);
+    s_save_map_at_ms = now_ms() + SAVE_MAP_DELAY_MS;
+    return true;
+}
+
+static const button_map_t *panel_get_button_map(void)
+{
+    return &s_button_map;
+}
+
 static const status_service_callbacks_t s_panel_callbacks = {
     .get_status = panel_get_status,
     .set_mode = panel_set_mode,
     .start_sync = start_sync,
+    .get_button_map = panel_get_button_map,
+    .set_button = panel_set_button,
+    .reset_buttons = panel_reset_buttons,
 };
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */
@@ -807,6 +873,10 @@ static void tick(btstack_timer_source_t *ts)
     }
 
     tick_modes(now);
+    if (s_save_map_at_ms >= 0 && now >= s_save_map_at_ms) {
+        s_save_map_at_ms = -1;
+        save_button_map();
+    }
 #if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
     measure_timing(now);
     status_service_tick(now);
@@ -847,6 +917,7 @@ int app_main(void)
      *    Non-console traffic on the HID PSMs goes to Bluepad32. */
     wiimote_btstack_set_fallback_handler(uni_bt_packet_handler);
     s_mode = load_mode();
+    load_button_map();
     ESP_LOGI(TAG, "Mode: %s", controller_mode_name(s_mode));
     const wiimote_config_t wm_cfg = {
         .extension = controller_mode_extension(s_mode),

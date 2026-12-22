@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "status_service.h"
 
+#include <string.h>
+
 #include <btstack.h>
 
 #include "esp_log.h"
@@ -10,7 +12,7 @@
 #define STATUS_CONFIG_HANDLE ATT_CHARACTERISTIC_7D1E0002_5C8B_4F7E_9A63_2B6F0C9D4E10_01_CLIENT_CONFIGURATION_HANDLE
 #define COMMAND_HANDLE ATT_CHARACTERISTIC_7D1E0003_5C8B_4F7E_9A63_2B6F0C9D4E10_01_VALUE_HANDLE
 
-#define REFRESH_MS 3000
+#define REFRESH_MS 1000
 /* Seldom, in units of 0.625 ms: the radio belongs to the gamepad and the Wii. */
 #define ADVERTISING_INTERVAL 1600 /* 1 s */
 /* Units of 1.25 ms / events / 10 ms. */
@@ -44,9 +46,11 @@ static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t o
 {
     if (handle == STATUS_HANDLE) {
         adapter_status_t status;
-        uint8_t packed[ADAPTER_STATUS_SIZE];
+        uint8_t packed[ADAPTER_STATUS_SIZE + 1 + sizeof(button_map_t)];
         s_callbacks.get_status(&status);
         adapter_status_pack(&status, packed);
+        packed[ADAPTER_STATUS_SIZE] = STATUS_BUTTON_MAP_VERSION;
+        memcpy(packed + ADAPTER_STATUS_SIZE + 1, s_callbacks.get_button_map(), sizeof(button_map_t));
         return att_read_callback_handle_blob(packed, sizeof(packed), offset, buffer, size);
     }
     if (handle == STATUS_CONFIG_HANDLE) {
@@ -78,6 +82,12 @@ static int run_command(const uint8_t *data, uint16_t size)
 {
     if (size == 2 && data[0] == STATUS_COMMAND_SET_MODE) {
         return s_callbacks.set_mode(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    }
+    if (size == 4 && data[0] == STATUS_COMMAND_SET_BUTTON) {
+        return s_callbacks.set_button(data[1], data[2], data[3]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    }
+    if (size == 2 && data[0] == STATUS_COMMAND_RESET_BUTTONS) {
+        return s_callbacks.reset_buttons(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
     }
     if (size == 1 && data[0] == STATUS_COMMAND_SYNC) {
         s_callbacks.start_sync();

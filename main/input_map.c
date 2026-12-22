@@ -4,12 +4,9 @@
 #include <math.h>
 #include <string.h>
 
-/* 1: the Wii's a/b/x/y follow the gamepad's labels instead of positions. */
-#define ADAPTER_LABEL_LAYOUT 0
-
 #define STICK_DEADZONE 0.08f
 #define STICK_AS_DPAD_THRESHOLD 0.5f
-#define TRIGGER_DIGITAL_THRESHOLD 0.85f
+#define PRESSED_THRESHOLD 0.85f
 
 /* Accelerometer: 0 g = 0x200, 1 g = +0x6a (WiimoteAnything's calibration). */
 #define ACCEL_ZERO 512.0f
@@ -19,7 +16,7 @@
 
 /* Motion sensors. Raise the gains for an even lighter shake. */
 #define SHAKE_GAIN 2.5f
-#define SHAKE_DEADZONE_G 0.12f
+#define SHAKE_DEADZONE_G 0.3f
 #define SWING_GAIN_G 0.3f    /* g per rad/s of wrist movement */
 #define SWING_DEADZONE 2.0f  /* rad/s: slower turns are just aiming */
 /* To and fro within the window: a shake. It then lasts for the hold time. */
@@ -27,6 +24,9 @@
 #define PUSH_THRESHOLD_G 0.5f
 #define SHAKE_WINDOW_S 0.3f
 #define SHAKE_HOLD_S 0.3f
+/* Sideways tilt: size of a step, and how far past its edge the hand must go. */
+#define TILT_STEP 0.0873f   /* 5 degrees */
+#define TILT_MARGIN 0.0349f /* 2 degrees */
 #define GRAVITY_SMOOTHING_S 0.4f
 #define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
 #define GRAVITY_TOLERANCE_G 0.3f
@@ -130,109 +130,63 @@ bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode)
     }
 }
 
-static void map_classic(const uni_gamepad_t *gp, wii_input_t *out)
+static void apply_action(controller_mode_t mode, wii_action_t action, float level, wii_input_t *out)
 {
-    bool *b = out->buttons;
-    float *a = out->axes;
+    const bool pressed = level >= PRESSED_THRESHOLD;
+    const wiimote_button_t button = action_button(mode, action);
 
-    b[WIIMOTE_BUTTON_CLASSIC_UP] = (gp->dpad & DPAD_UP) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_DOWN] = (gp->dpad & DPAD_DOWN) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_LEFT] = (gp->dpad & DPAD_LEFT) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_RIGHT] = (gp->dpad & DPAD_RIGHT) != 0;
-
-    /* Bluepad32 names face buttons by position, Xbox style:
-     * A = south, B = east, X = west, Y = north.
-     * Classic Controller (Nintendo layout): a = east, b = south, x = north, y = west. */
-#if ADAPTER_LABEL_LAYOUT
-    b[WIIMOTE_BUTTON_CLASSIC_A] = (gp->buttons & BUTTON_A) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_B] = (gp->buttons & BUTTON_B) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_X] = (gp->buttons & BUTTON_X) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_Y] = (gp->buttons & BUTTON_Y) != 0;
-#else
-    b[WIIMOTE_BUTTON_CLASSIC_A] = (gp->buttons & BUTTON_B) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_B] = (gp->buttons & BUTTON_A) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_X] = (gp->buttons & BUTTON_Y) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_Y] = (gp->buttons & BUTTON_X) != 0;
-#endif
-    b[WIIMOTE_BUTTON_CLASSIC_PLUS] = (gp->misc_buttons & MISC_BUTTON_START) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_MINUS] = (gp->misc_buttons & MISC_BUTTON_SELECT) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_HOME] = (gp->misc_buttons & MISC_BUTTON_SYSTEM) != 0;
-
-    /* Analog triggers (0..1023). Digital-only triggers (SN30 Pro) set the button. */
-    float lt = clampf((float)gp->brake / 1023.0f, 0.0f, 1.0f);
-    float rt = clampf((float)gp->throttle / 1023.0f, 0.0f, 1.0f);
-    if (gp->buttons & BUTTON_TRIGGER_L) {
-        lt = 1.0f;
+    if (button < WIIMOTE_BUTTON_COUNT) {
+        out->buttons[button] |= pressed;
     }
-    if (gp->buttons & BUTTON_TRIGGER_R) {
-        rt = 1.0f;
+    /* The Classic Controller's L and R also tell how far they are pressed. */
+    if (button == WIIMOTE_BUTTON_CLASSIC_L) {
+        out->axes[WIIMOTE_AXIS_CLASSIC_LT] = fmaxf(out->axes[WIIMOTE_AXIS_CLASSIC_LT], level);
+    } else if (button == WIIMOTE_BUTTON_CLASSIC_R) {
+        out->axes[WIIMOTE_AXIS_CLASSIC_RT] = fmaxf(out->axes[WIIMOTE_AXIS_CLASSIC_RT], level);
     }
-    /* L/R are the analog triggers (with a click at the end of travel), ZL/ZR
-     * the small inner buttons -> gamepad L1/R1. */
-    b[WIIMOTE_BUTTON_CLASSIC_ZL] = (gp->buttons & BUTTON_SHOULDER_L) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_ZR] = (gp->buttons & BUTTON_SHOULDER_R) != 0;
-    b[WIIMOTE_BUTTON_CLASSIC_L] = lt >= TRIGGER_DIGITAL_THRESHOLD;
-    b[WIIMOTE_BUTTON_CLASSIC_R] = rt >= TRIGGER_DIGITAL_THRESHOLD;
-    a[WIIMOTE_AXIS_CLASSIC_LT] = lt;
-    a[WIIMOTE_AXIS_CLASSIC_RT] = rt;
-    stick(gp->axis_x, gp->axis_y, &a[WIIMOTE_AXIS_CLASSIC_LX], &a[WIIMOTE_AXIS_CLASSIC_LY]);
-    stick(gp->axis_rx, gp->axis_ry, &a[WIIMOTE_AXIS_CLASSIC_RX], &a[WIIMOTE_AXIS_CLASSIC_RY]);
+    out->shake |= pressed && action == ACTION_SHAKE;
+    out->shake_nunchuk |= pressed && action == ACTION_SHAKE_NUNCHUK;
+    out->center_pointer |= pressed && action == ACTION_CENTER_POINTER;
 }
 
-static void map_remote_sideways(const uni_gamepad_t *gp, wii_input_t *out)
+static void map_sticks(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out)
 {
-    bool *b = out->buttons;
     float x, y;
     stick(gp->axis_x, gp->axis_y, &x, &y);
 
-    /* Held sideways, the remote's D-pad is turned a quarter: what the player
-     * sees as up is the button marked right. */
-    b[WIIMOTE_BUTTON_RIGHT] = (gp->dpad & DPAD_UP) || y > STICK_AS_DPAD_THRESHOLD;
-    b[WIIMOTE_BUTTON_LEFT] = (gp->dpad & DPAD_DOWN) || y < -STICK_AS_DPAD_THRESHOLD;
-    b[WIIMOTE_BUTTON_UP] = (gp->dpad & DPAD_LEFT) || x < -STICK_AS_DPAD_THRESHOLD;
-    b[WIIMOTE_BUTTON_DOWN] = (gp->dpad & DPAD_RIGHT) || x > STICK_AS_DPAD_THRESHOLD;
-
-    b[WIIMOTE_BUTTON_ONE] = (gp->buttons & BUTTON_X) != 0;
-    b[WIIMOTE_BUTTON_TWO] = (gp->buttons & BUTTON_A) != 0;
-    b[WIIMOTE_BUTTON_A] = (gp->buttons & BUTTON_B) != 0;
-    b[WIIMOTE_BUTTON_B] = (gp->buttons & (BUTTON_Y | BUTTON_TRIGGER_R)) != 0;
+    switch (mode) {
+    case CONTROLLER_MODE_CLASSIC:
+        out->axes[WIIMOTE_AXIS_CLASSIC_LX] = x;
+        out->axes[WIIMOTE_AXIS_CLASSIC_LY] = y;
+        stick(gp->axis_rx, gp->axis_ry, &out->axes[WIIMOTE_AXIS_CLASSIC_RX], &out->axes[WIIMOTE_AXIS_CLASSIC_RY]);
+        break;
+    case CONTROLLER_MODE_NUNCHUK:
+        out->axes[WIIMOTE_AXIS_NUNCHUK_X] = x;
+        out->axes[WIIMOTE_AXIS_NUNCHUK_Y] = y;
+        break;
+    default:
+        out->buttons[action_button(mode, ACTION_UP)] |= y > STICK_AS_DPAD_THRESHOLD;
+        out->buttons[action_button(mode, ACTION_DOWN)] |= y < -STICK_AS_DPAD_THRESHOLD;
+        out->buttons[action_button(mode, ACTION_LEFT)] |= x < -STICK_AS_DPAD_THRESHOLD;
+        out->buttons[action_button(mode, ACTION_RIGHT)] |= x > STICK_AS_DPAD_THRESHOLD;
+        break;
+    }
 }
 
-static void map_nunchuk(const uni_gamepad_t *gp, wii_input_t *out)
-{
-    bool *b = out->buttons;
-
-    b[WIIMOTE_BUTTON_UP] = (gp->dpad & DPAD_UP) != 0;
-    b[WIIMOTE_BUTTON_DOWN] = (gp->dpad & DPAD_DOWN) != 0;
-    b[WIIMOTE_BUTTON_LEFT] = (gp->dpad & DPAD_LEFT) != 0;
-    b[WIIMOTE_BUTTON_RIGHT] = (gp->dpad & DPAD_RIGHT) != 0;
-
-    b[WIIMOTE_BUTTON_A] = (gp->buttons & BUTTON_A) != 0;
-    b[WIIMOTE_BUTTON_B] = (gp->buttons & (BUTTON_B | BUTTON_TRIGGER_R)) != 0;
-    b[WIIMOTE_BUTTON_ONE] = (gp->buttons & BUTTON_X) != 0;
-    b[WIIMOTE_BUTTON_TWO] = (gp->buttons & BUTTON_Y) != 0;
-    b[WIIMOTE_BUTTON_NUNCHUK_C] = (gp->buttons & BUTTON_SHOULDER_L) != 0;
-    b[WIIMOTE_BUTTON_NUNCHUK_Z] = (gp->buttons & BUTTON_TRIGGER_L) != 0;
-    stick(gp->axis_x, gp->axis_y, &out->axes[WIIMOTE_AXIS_NUNCHUK_X], &out->axes[WIIMOTE_AXIS_NUNCHUK_Y]);
-}
-
-void map_inputs(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out)
+void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out)
 {
     memset(out, 0, sizeof(*out));
-    /* HOME on the remote always works, even in screens that ignore the CC. */
-    out->buttons[WIIMOTE_BUTTON_HOME] = (gp->misc_buttons & MISC_BUTTON_SYSTEM) != 0;
-
-    if (mode == CONTROLLER_MODE_CLASSIC) {
-        /* Nothing else on the remote: games that read both would add them up. */
-        map_classic(gp, out);
-        return;
+    for (int button = 0; button < PAD_BUTTON_COUNT; button++) {
+        const float level = pad_button_level(gp, (pad_button_t)button);
+        apply_action(mode, (wii_action_t)map->actions[mode][button], level, out);
     }
-    out->buttons[WIIMOTE_BUTTON_PLUS] = (gp->misc_buttons & MISC_BUTTON_START) != 0;
-    out->buttons[WIIMOTE_BUTTON_MINUS] = (gp->misc_buttons & MISC_BUTTON_SELECT) != 0;
-    if (mode == CONTROLLER_MODE_NUNCHUK) {
-        map_nunchuk(gp, out);
-    } else {
-        map_remote_sideways(gp, out);
+    map_sticks(mode, gp, out);
+    if (gp->misc_buttons & MISC_BUTTON_SYSTEM) {
+        /* HOME on the remote always works, even in screens that ignore the CC. */
+        out->buttons[WIIMOTE_BUTTON_HOME] = true;
+        if (mode == CONTROLLER_MODE_CLASSIC) {
+            out->buttons[WIIMOTE_BUTTON_CLASSIC_HOME] = true;
+        }
     }
 }
 
@@ -288,6 +242,33 @@ static void detect_shake(motion_t *motion, pad_vector_t turn, pad_vector_t push,
         reversed |= swing_reversed(&motion->swings[i + 3], pushes[i], PUSH_THRESHOLD_G, dt_s);
     }
     motion->shake_left_s = reversed ? SHAKE_HOLD_S : fmaxf(motion->shake_left_s - dt_s, 0.0f);
+}
+
+static float hold_step(float held, float angle)
+{
+    const float off = remainderf(angle - held, 2.0f * (float)M_PI);
+    return fabsf(off) <= TILT_STEP / 2.0f + TILT_MARGIN ? held : roundf(angle / TILT_STEP) * TILT_STEP;
+}
+
+static void update_steps(motion_t *motion)
+{
+    const pad_vector_t g = motion->gravity;
+    const float upright = hypotf(g.y, g.z);
+    motion->roll_step = hold_step(motion->roll_step, atan2f(g.x, upright));
+    /* Standing on its side, the gamepad has no pitch. */
+    if (upright > 0.2f) {
+        motion->pitch_step = hold_step(motion->pitch_step, atan2f(g.z, g.y));
+    }
+}
+
+pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode)
+{
+    if (mode != CONTROLLER_MODE_REMOTE) {
+        return motion->gravity;
+    }
+    const float upright = cosf(motion->roll_step);
+    return (pad_vector_t){sinf(motion->roll_step), upright * cosf(motion->pitch_step),
+                          upright * sinf(motion->pitch_step)};
 }
 
 bool motion_is_shaking(const motion_t *motion)
@@ -348,11 +329,12 @@ bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s)
     if (blended_size > 0.1f) {
         motion->gravity = scale(blended, 1.0f / blended_size);
     }
+    update_steps(motion);
     detect_shake(motion, turn, add(accel, scale(motion->gravity, -1.0f)), dt_s);
     return true;
 }
 
-pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp)
+pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_vector_t tilt)
 {
     const pad_vector_t push = add(accel_in_g(gp), scale(motion->gravity, -1.0f));
     /* Wrists turn a gamepad around its middle, where the sensor sits and feels
@@ -362,7 +344,7 @@ pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp)
     const pad_vector_t swing = {-motion->turn.y, motion->turn.x, 0.0f};
     const pad_vector_t shake = add(scale(beyond(push, SHAKE_DEADZONE_G), SHAKE_GAIN),
                                    scale(beyond(swing, SWING_DEADZONE), SWING_GAIN_G));
-    return add(motion->gravity, shake);
+    return add(tilt, shake);
 }
 
 wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel)
