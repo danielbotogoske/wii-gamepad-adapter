@@ -104,14 +104,16 @@ mode is remembered across reboots. First boot: Classic Controller.
 
 Tilt comes from the gyroscope and accelerometer together, and shakes are
 amplified; a quick wrist movement to and fro sends one full shake, like R1
-(`SHAKE_GAIN`, `TWIST_THRESHOLD` in `main/input_map.c`).
+(`SHAKE_GAIN`, `TWIST_THRESHOLD` in `main/input_map.c`). Sideways, the tilt
+moves in steps of 5 degrees (`TILT_STEP`) so that it does not flicker.
 The gyroscope pointer is relative and drifts: press R3 to center it. MotionPlus
 is not emulated.
 
 ## Phone panel
 
 `web/index.html` shows the mode, connections, gamepad battery and drop counters,
-and switches modes over Bluetooth LE. It uses Web Bluetooth: serve it over HTTPS
+switches modes and changes what each button does, over Bluetooth LE. There is
+one button map per mode; a change applies at once and is stored in flash. It uses Web Bluetooth: serve it over HTTPS
 and open it in Chrome on Android. Anyone in range can connect to the panel. Set
 `ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
 
@@ -132,7 +134,7 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 | --- | --- | --- |
 | `ADAPTER_ENABLE_BLE` | 1 | BLE gamepads. Scanning only runs while no gamepad is connected. |
 | `ADAPTER_DEFAULT_MODE` | Classic | Mode on the very first boot. |
-| `ADAPTER_LABEL_LAYOUT` (`main/input_map.c`) | 0 | Map face buttons by label instead of position. |
+| `ADAPTER_LABEL_LAYOUT` (`main/button_map.c`) | 0 | Map face buttons by label instead of position. |
 | `ADAPTER_SYNC_GPIO` | 0 | Sync / forget button (BOOT). -1 disables it. |
 
 ## How the sharing works
