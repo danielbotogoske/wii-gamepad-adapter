@@ -428,7 +428,7 @@ async function changeDeadzones() {
 
 // Only notifications carry where the sticks are, about once per second.
 function renderStickPositions(view) {
-  if (view.byteLength !== STICKS_OFFSET + 2) return;
+  if (view.byteLength < STICKS_OFFSET + 2) return;
   const [left, right] = [0, 1].map((stick) => view.getUint8(STICKS_OFFSET + stick));
   $('stick-positions').textContent = last.gamepad
     ? `Agora, sem a zona morta: esquerdo em ${left}%, direito em ${right}%.`
@@ -769,9 +769,11 @@ async function connect() {
     readSettings(first);
     onStatus(first);
     status.addEventListener('characteristicvaluechanged', (event) => {
-      onStatus(event.target.value);
-      renderPauses(event.target.value);
-      renderStickPositions(event.target.value);
+      const view = event.target.value;
+      onStatus(view);
+      if (view.byteLength > STICKS_OFFSET + 2) return; // Reading the settings raises this event too.
+      renderPauses(view);
+      renderStickPositions(view);
     });
     await status.startNotifications();
     showConnected(true);
