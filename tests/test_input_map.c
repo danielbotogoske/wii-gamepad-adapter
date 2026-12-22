@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "adapter_status.h"
 #include "input_map.h"
 #include "wiimote_proto.h"
 
@@ -158,6 +159,22 @@ static void test_swap_is_announced(void)
     CHECK(wiimote_ext_read(&proto.ext, 0xa400fa, id, 6, &error) == 0 && memcmp(id, nunchuk_id, 6) == 0);
 }
 
+static void test_status(void)
+{
+    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 3, 75, 1, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0};
+    adapter_status_t a = {.mode = CONTROLLER_MODE_NUNCHUK, .gamepad_connected = true, .wii_connected = true,
+                          .battery_percent = 75, .player_leds = 1, .wii_disconnect_reason = 0x15,
+                          .uptime_s = 0x01020304, .wii_drops = 2, .gamepad_drops = 256, .free_heap_kb = 100};
+    adapter_status_t b = a;
+    uint8_t packed[ADAPTER_STATUS_SIZE];
+    adapter_status_pack(&a, packed);
+    CHECK(memcmp(packed, expected, sizeof(packed)) == 0);
+    b.uptime_s++;
+    CHECK(!adapter_status_differs(&a, &b));
+    b.syncing = true;
+    CHECK(adapter_status_differs(&a, &b));
+}
+
 int main(void)
 {
     test_classic_does_not_mirror();
@@ -167,6 +184,7 @@ int main(void)
     test_accel();
     test_pointer();
     test_swap_is_announced();
+    test_status();
     printf(g_fails ? "%d checks failed\n" : "all input map tests passed\n", g_fails);
     return g_fails != 0;
 }

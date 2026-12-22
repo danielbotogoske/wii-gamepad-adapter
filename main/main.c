@@ -40,11 +40,13 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 
 #include "input_map.h"
+#include "status_service.h"
 #include "wiimote.h"
 #include "wiimote_btstack.h"
 
@@ -60,6 +62,8 @@
  * models). Scanning only runs while no gamepad is connected, so this costs the
  * console link nothing once a gamepad is in use. 0: Bluetooth Classic only. */
 #define ADAPTER_ENABLE_BLE 1
+/* Phone panel over Bluetooth LE (web/index.html). Needs ADAPTER_ENABLE_BLE. */
+#define ADAPTER_ENABLE_PANEL 1
 /* Mode on the very first boot; afterwards the last one used is remembered. */
 #define ADAPTER_DEFAULT_MODE CONTROLLER_MODE_CLASSIC
 
@@ -106,6 +110,9 @@ static int64_t s_auto_reconnect_until_ms = -1;
 static int64_t s_auto_next_page_ms;
 static int64_t s_repage_at_ms = -1;
 static bool s_we_dropped_wii;
+static uint8_t s_gamepad_battery;
+static uint16_t s_wii_drops;
+static uint16_t s_gamepad_drops;
 
 static uni_gamepad_t s_gamepad; /* Last report. */
 static controller_mode_t s_mode = ADAPTER_DEFAULT_MODE;
@@ -278,6 +285,7 @@ static void on_wii_disconnected(void *user)
     if (ours || s_pad == NULL) {
         return;
     }
+    s_wii_drops++;
     /* The Wii hung up while still on (a game or homebrew app starting, the
      * Home menu's "reconnect", radio trouble): come back on our own. 0x15
      * ("powered off") is also what some IOS reloads report. */
@@ -485,6 +493,50 @@ static void tick_modes(int64_t now)
     }
 }
 
+/* -------------------------------------------------------- phone panel -- */
+
+static uint8_t battery_percent(void)
+{
+    if (s_pad == NULL || s_gamepad_battery == UNI_CONTROLLER_BATTERY_NOT_AVAILABLE) {
+        return ADAPTER_BATTERY_UNKNOWN;
+    }
+    /* Bluepad32: 1 (empty) .. 251 and up (full). */
+    const int percent = (s_gamepad_battery - 1) * 100 / 250;
+    return (uint8_t)(percent > 100 ? 100 : percent);
+}
+
+static void panel_get_status(adapter_status_t *out)
+{
+    *out = (adapter_status_t){
+        .mode = (uint8_t)s_mode,
+        .gamepad_connected = s_pad != NULL,
+        .wii_connected = s_wii_connected,
+        .syncing = s_syncing,
+        .battery_percent = battery_percent(),
+        .player_leds = s_wii_leds,
+        .wii_disconnect_reason = wiimote_last_disconnect_reason(),
+        .uptime_s = (uint32_t)(now_ms() / 1000),
+        .wii_drops = s_wii_drops,
+        .gamepad_drops = s_gamepad_drops,
+        .free_heap_kb = (uint16_t)(esp_get_free_heap_size() / 1024),
+    };
+}
+
+static bool panel_set_mode(uint8_t mode)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    switch_mode((controller_mode_t)mode);
+    return true;
+}
+
+static const status_service_callbacks_t s_panel_callbacks = {
+    .get_status = panel_get_status,
+    .set_mode = panel_set_mode,
+    .start_sync = start_sync,
+};
+
 /* ----------------------------------------------- Bluepad32 callbacks -- */
 
 static void adapter_init(int argc, const char **argv)
@@ -499,6 +551,10 @@ static void adapter_on_init_complete(void)
 {
     /* One physical DualSense = one slot (no virtual touchpad mouse). */
     uni_virtual_device_set_enabled(false);
+
+#if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
+    status_service_init(&s_panel_callbacks);
+#endif
 
     if (wiimote_has_paired_host()) {
         ESP_LOGI(TAG, "Ready. Press PS/Home on your gamepad; the adapter then connects to the Wii.");
@@ -538,6 +594,8 @@ static void adapter_on_device_disconnected(uni_hid_device_t *d)
     }
     ESP_LOGI(TAG, "Gamepad disconnected");
     s_pad = NULL;
+    s_gamepad_drops++;
+    s_gamepad_battery = UNI_CONTROLLER_BATTERY_NOT_AVAILABLE;
     s_combo_since_ms = -1;
     s_mode_combo_since_ms = -1;
     s_mute_until_release = false;
@@ -597,6 +655,7 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
     const uni_gamepad_t *gp = &ctl->gamepad;
 
     s_gamepad = *gp;
+    s_gamepad_battery = ctl->battery;
 
     if (ctl->battery != UNI_CONTROLLER_BATTERY_NOT_AVAILABLE && ctl->battery != s_battery_sent) {
         /* Bluepad32 1..251 (DualSense: 10 % steps) -> Wii 0x20..0xC8. The Wii
@@ -708,6 +767,9 @@ static void tick(btstack_timer_source_t *ts)
     }
 
     tick_modes(now);
+#if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
+    status_service_tick(now);
+#endif
     if (s_pad != NULL) {
         update_motion(&s_gamepad);
     }

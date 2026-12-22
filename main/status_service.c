@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: MIT */
+#include "status_service.h"
+
+#include <btstack.h>
+
+#include "esp_log.h"
+#include "status_service.gatt.h"
+
+#define STATUS_HANDLE ATT_CHARACTERISTIC_7D1E0002_5C8B_4F7E_9A63_2B6F0C9D4E10_01_VALUE_HANDLE
+#define STATUS_CONFIG_HANDLE ATT_CHARACTERISTIC_7D1E0002_5C8B_4F7E_9A63_2B6F0C9D4E10_01_CLIENT_CONFIGURATION_HANDLE
+#define COMMAND_HANDLE ATT_CHARACTERISTIC_7D1E0003_5C8B_4F7E_9A63_2B6F0C9D4E10_01_VALUE_HANDLE
+
+#define REFRESH_MS 3000
+/* Seldom, in units of 0.625 ms: the radio belongs to the gamepad and the Wii. */
+#define ADVERTISING_INTERVAL 1600 /* 1 s */
+/* Units of 1.25 ms / events / 10 ms. */
+#define CONNECTION_INTERVAL_MIN 80  /* 100 ms */
+#define CONNECTION_INTERVAL_MAX 160 /* 200 ms */
+#define CONNECTION_LATENCY 2
+#define CONNECTION_TIMEOUT 600 /* 6 s */
+
+static const char *TAG = "panel";
+
+static const uint8_t k_advertisement[] = {
+    /* General discoverable, no BR/EDR */
+    2, BLUETOOTH_DATA_TYPE_FLAGS, 0x06,
+    17, BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS,
+    0x10, 0x4e, 0x9d, 0x0c, 0x6f, 0x2b, 0x63, 0x9a, 0x7e, 0x4f, 0x8b, 0x5c, 0x01, 0x00, 0x1e, 0x7d,
+};
+_Static_assert(sizeof(k_advertisement) <= 31, "advertisement too long");
+
+static const uint8_t k_scan_response[] = {
+    12, BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME, 'W', 'i', 'i', ' ', 'A', 'd', 'a', 'p', 't', 'e', 'r',
+};
+
+static status_service_callbacks_t s_callbacks;
+/* The phone that asked for notifications. BLE gamepads also show up as ATT
+ * clients, but never subscribe. */
+static hci_con_handle_t s_subscriber = HCI_CON_HANDLE_INVALID;
+static adapter_status_t s_sent;
+static int64_t s_sent_ms;
+
+static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t offset, uint8_t *buffer, uint16_t size)
+{
+    if (handle == STATUS_HANDLE) {
+        adapter_status_t status;
+        uint8_t packed[ADAPTER_STATUS_SIZE];
+        s_callbacks.get_status(&status);
+        adapter_status_pack(&status, packed);
+        return att_read_callback_handle_blob(packed, sizeof(packed), offset, buffer, size);
+    }
+    if (handle == STATUS_CONFIG_HANDLE) {
+        const uint16_t config =
+            connection == s_subscriber ? GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION : 0;
+        return att_read_callback_handle_little_endian_16(config, offset, buffer, size);
+    }
+    return 0;
+}
+
+static int subscribe(hci_con_handle_t connection, const uint8_t *data, uint16_t size)
+{
+    if (size != 2) {
+        return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
+    }
+    if (little_endian_read_16(data, 0) & GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION) {
+        ESP_LOGI(TAG, "Phone connected");
+        s_subscriber = connection;
+        s_sent_ms = 0;
+        gap_request_connection_parameter_update(connection, CONNECTION_INTERVAL_MIN, CONNECTION_INTERVAL_MAX,
+                                                CONNECTION_LATENCY, CONNECTION_TIMEOUT);
+    } else if (s_subscriber == connection) {
+        s_subscriber = HCI_CON_HANDLE_INVALID;
+    }
+    return ATT_ERROR_SUCCESS;
+}
+
+static int run_command(const uint8_t *data, uint16_t size)
+{
+    if (size == 2 && data[0] == STATUS_COMMAND_SET_MODE) {
+        return s_callbacks.set_mode(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    }
+    if (size == 1 && data[0] == STATUS_COMMAND_SYNC) {
+        s_callbacks.start_sync();
+        return ATT_ERROR_SUCCESS;
+    }
+    return ATT_ERROR_VALUE_NOT_ALLOWED;
+}
+
+static int on_write(hci_con_handle_t connection, uint16_t handle, uint16_t transaction_mode, uint16_t offset,
+                    uint8_t *buffer, uint16_t size)
+{
+    if (transaction_mode != ATT_TRANSACTION_MODE_NONE) {
+        return ATT_ERROR_SUCCESS;
+    }
+    if (offset != 0) {
+        return ATT_ERROR_INVALID_OFFSET;
+    }
+    switch (handle) {
+    case STATUS_CONFIG_HANDLE:
+        return subscribe(connection, buffer, size);
+    case COMMAND_HANDLE:
+        return run_command(buffer, size);
+    default:
+        return ATT_ERROR_WRITE_NOT_PERMITTED;
+    }
+}
+
+static void on_packet(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type == HCI_EVENT_PACKET && hci_event_packet_get_type(packet) == ATT_EVENT_DISCONNECTED &&
+        att_event_disconnected_get_handle(packet) == s_subscriber) {
+        ESP_LOGI(TAG, "Phone disconnected");
+        s_subscriber = HCI_CON_HANDLE_INVALID;
+    }
+}
+
+void status_service_init(const status_service_callbacks_t *callbacks)
+{
+    bd_addr_t no_address = {0};
+    s_callbacks = *callbacks;
+    att_server_init(profile_data, on_read, on_write);
+    att_server_register_packet_handler(on_packet);
+    gap_advertisements_set_params(ADVERTISING_INTERVAL, ADVERTISING_INTERVAL, 0, 0, no_address, 0x07, 0x00);
+    gap_advertisements_set_data(sizeof(k_advertisement), (uint8_t *)k_advertisement);
+    gap_scan_response_set_data(sizeof(k_scan_response), (uint8_t *)k_scan_response);
+    gap_advertisements_enable(1);
+}
+
+void status_service_tick(int64_t now_ms)
+{
+    adapter_status_t status;
+    uint8_t packed[ADAPTER_STATUS_SIZE];
+    if (s_subscriber == HCI_CON_HANDLE_INVALID) {
+        return;
+    }
+    s_callbacks.get_status(&status);
+    if (now_ms - s_sent_ms < REFRESH_MS && !adapter_status_differs(&status, &s_sent)) {
+        return;
+    }
+    adapter_status_pack(&status, packed);
+    /* Busy: the next tick tries again. */
+    if (att_server_notify(s_subscriber, STATUS_HANDLE, packed, sizeof(packed)) == ERROR_CODE_SUCCESS) {
+        s_sent = status;
+        s_sent_ms = now_ms;
+    }
+}
