@@ -94,7 +94,7 @@ static void test_shortcut(void)
 
 static wii_accel_t sense(controller_mode_t mode, motion_t *motion, const uni_gamepad_t *gp)
 {
-    return motion_update(motion, gp, s_step_deg, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode, TILT_AXIS_ALL))) : (wii_accel_t){0, 0, 1};
+    return motion_update(motion, gp, s_step_deg, 0.005f) ? map_accel(mode, motion_accel(motion, mode, gp, motion_tilt(motion, mode, TILT_AXIS_ALL))) : (wii_accel_t){0, 0, 1};
 }
 
 static void test_accel(void)
@@ -128,7 +128,8 @@ static void test_tilt(bool with_gyro, float turn_s, float tolerance)
         uni_gamepad_t gp = {.accel = {-G * sinf(angle), G * cosf(angle), 0}};
         /* Right side down is a clockwise roll: negative around +z. */
         gp.gyro[2] = with_gyro && t > 0.0f && t < turn_s ? -rate : 0.0f;
-        worst = fmaxf(worst, fabsf(sense(CONTROLLER_MODE_NUNCHUK, &m, &gp).x + expected));
+        CHECK(motion_update(&m, &gp, s_step_deg, 0.005f));
+        worst = fmaxf(worst, fabsf(m.gravity.x - expected));
     }
     if (worst > tolerance) {
         printf("tilt in %.2f s, gyro %d: off by %.3f g\n", (double)turn_s, with_gyro, (double)worst);
@@ -224,7 +225,7 @@ static void test_single_tilt_axis(void)
         CHECK(pitch % 10 != 0 || NEAR(front.z, sinf(lean)));
     }
     /* Other modes keep the plain tilt. */
-    CHECK(motion_tilt(&m, CONTROLLER_MODE_NUNCHUK, TILT_AXIS_SIDES).z == m.gravity.z);
+    CHECK(motion_tilt(&m, CONTROLLER_MODE_CLASSIC, TILT_AXIS_SIDES).z == m.gravity.z);
 
     /* A sideways push of 0.4 g for 0.2 s must not turn into a step. */
     const uni_gamepad_t still = {.accel = {0, G, 0}, .gyro = {0.001f, 0, 0}};
@@ -234,6 +235,87 @@ static void test_single_tilt_axis(void)
         motion_update(&m, i >= 40 && i < 80 ? &pushed : &still, 10, 0.005f);
         CHECK(motion_tilt(&m, CONTROLLER_MODE_REMOTE, TILT_AXIS_SIDES).x == 0.0f);
     }
+}
+
+/* Games drop the pointer from 45 degrees of lean on. */
+static void test_pointing_tilt(void)
+{
+    const float degree = (float)M_PI / 180.0f;
+    float before = -2.0f;
+    for (int lean = -90; lean <= 90; lean++) {
+        const motion_t m = {.gravity = {0, cosf((float)lean * degree), sinf((float)lean * degree)}, .settled = true};
+        const pad_vector_t tilt = motion_tilt(&m, CONTROLLER_MODE_NUNCHUK, TILT_AXIS_ALL);
+        const float shown = asinf(fmaxf(fminf(tilt.z, 1.0f), -1.0f)) / degree;
+        CHECK(tilt.z > before);
+        before = tilt.z;
+        CHECK(abs(lean) > 50 || fabsf(shown) < 26.0f);
+        CHECK(abs(lean) < 70 || fabsf(shown - (float)lean) < 0.1f);
+    }
+    /* A crooked grip is level, a real roll is not, and nothing jumps. */
+    before = -181.0f;
+    for (int roll = -179; roll <= 179; roll++) {
+        const motion_t m = {.gravity = {sinf((float)roll * degree), cosf((float)roll * degree), 0}, .settled = true};
+        const pad_vector_t tilt = motion_tilt(&m, CONTROLLER_MODE_NUNCHUK, TILT_AXIS_ALL);
+        const float shown = atan2f(tilt.x, tilt.y) / degree;
+        CHECK(shown >= before && (roll == -179 || shown - before < 1.2f));
+        CHECK((abs(roll) < 10) == (shown == 0.0f));
+        before = shown;
+    }
+}
+
+/* A shake keeps the direction, which tells games how the remote is held. */
+static void test_shake_keeps_pointing(void)
+{
+    const wii_accel_t held = {0.1f, 0.3f, 0.9f};
+    float weakest = 9.0f, strongest = 0.0f;
+    for (int ms = 0; ms < 240; ms++) {
+        const wii_accel_t a = add_shake(CONTROLLER_MODE_NUNCHUK, held, ms);
+        const float strength = a.z / held.z;
+        CHECK(NEAR(a.x, held.x * strength) && NEAR(a.y, held.y * strength));
+        weakest = fminf(weakest, strength);
+        strongest = fmaxf(strongest, strength);
+    }
+    CHECK(weakest >= 0.99f && strongest > 3.3f);
+
+    /* The pointer waits, and moves on afterwards. */
+    const uni_gamepad_t none = {0};
+    motion_t m = {.gravity = {0, 1, 0}, .turn = {1.0f, -1.0f, 0}, .settled = true, .shake_left_s = 0.2f};
+    pointer_t p;
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.1f);
+    CHECK(p.x == 0.0f && p.y == 0.0f);
+    m.shake_left_s = 0.0f;
+    for (int i = 0; i < 25; i++) {
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+    }
+    CHECK(p.x > 0.2f && p.y > 0.2f);
+}
+
+/* 0.4 degrees of tremor stay below 2 % of the screen; aiming keeps its full way. */
+static void test_tremor_does_not_move_the_pointer(void)
+{
+    const uni_gamepad_t none = {0};
+    motion_t m = {.gravity = {0, 1, 0}, .settled = true};
+    pointer_t p;
+    float lowest = 0.0f, highest = 0.0f;
+    pointer_reset(&p);
+    for (int i = 0; i < 1000; i++) {
+        const float turn = 2.0f * (float)M_PI * 8.0f;
+        m.turn.y = 0.007f * turn * cosf(turn * (float)i * 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+        if (i > 250) {
+            lowest = fminf(lowest, p.x);
+            highest = fmaxf(highest, p.x);
+        }
+    }
+    CHECK(highest - lowest < 0.04f);
+
+    pointer_reset(&p);
+    for (int i = 0; i < 250; i++) {
+        m.turn.y = i < 50 ? -0.8f : 0.0f; /* 0.16 rad */
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+    }
+    CHECK(fabsf(p.x - 0.16f / 0.22f) < 0.03f);
 }
 
 static void test_held_tilt_button(void)
@@ -533,6 +615,9 @@ int main(void)
     test_changing_the_step();
     test_single_tilt_axis();
     test_held_tilt_button();
+    test_pointing_tilt();
+    test_shake_keeps_pointing();
+    test_tremor_does_not_move_the_pointer();
     test_light_shakes();
     test_wrist_twist(3.0f, 0.35f, true);  /* the shake that games missed */
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */

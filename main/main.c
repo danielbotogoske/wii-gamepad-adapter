@@ -417,16 +417,13 @@ static bool gamepad_is_shaken(void)
 
 static void send_accel(wii_accel_t accel)
 {
-    const float shake = shake_offset_g(now_ms());
     wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
     if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || gamepad_is_shaken())) {
-        accel.x += shake;
-        accel.z += shake;
+        accel = add_shake(s_mode, accel, now_ms());
     }
     if (s_input.shake_nunchuk) {
-        nunchuk.x += shake;
-        nunchuk.z += shake;
+        nunchuk = add_shake(CONTROLLER_MODE_REMOTE, nunchuk, now_ms());
     }
     const wii_accel_raw_t remote_raw = accel_to_raw(accel);
     const wii_accel_raw_t nunchuk_raw = accel_to_raw(nunchuk);
@@ -468,7 +465,7 @@ static void update_motion(const uni_gamepad_t *gp)
          * a single axis, no other movement may leak into the tilt either. */
         const bool only_tilt = motion_is_shaking(&s_motion) ||
                                (s_mode == CONTROLLER_MODE_REMOTE && axis != TILT_AXIS_ALL);
-        accel = map_accel(s_mode, only_tilt ? tilt : motion_accel(&s_motion, gp, tilt));
+        accel = map_accel(s_mode, only_tilt ? tilt : motion_accel(&s_motion, s_mode, gp, tilt));
     }
     if (s_input.center_pointer) {
         pointer_reset(&s_pointer);

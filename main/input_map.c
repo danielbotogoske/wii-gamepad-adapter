@@ -13,6 +13,9 @@
 #define ACCEL_ONE_G 106.0f
 #define SHAKE_AMPLITUDE_G 2.5f
 #define SHAKE_PERIOD_MS 160
+/* While pointing. Super Mario Galaxy compares samples 200 ms apart and takes a
+ * pause of 60 ms for a new shake: with this period one shake stays one spin. */
+#define POINTING_SHAKE_PERIOD_MS 120
 
 /* Motion sensors. Raise the gains for an even lighter shake. */
 #define SHAKE_GAIN 2.5f
@@ -32,6 +35,15 @@
 #define GRAVITY_TOLERANCE_G 0.3f
 #define GRAVITY_MIN_TRUST 0.05f
 
+/* Games hide the pointer once the remote leans more than 45 degrees up or down,
+ * and lose sight of the sensor bar when it rolls near a corner of the screen. A
+ * gamepad is held leaning back, so while it points, small angles are toned
+ * down. Upright, for games that balance the remote on end, they are exact. */
+#define POINTING_LEAN 0.87f        /* 50 degrees of the gamepad ... */
+#define POINTING_LEAN_SHOWN 0.44f  /* ... are 25 degrees of the remote */
+#define UPRIGHT_LEAN 1.22f         /* from 70 degrees on it is exact */
+#define ROLL_DEADZONE 0.17f        /* 10 degrees */
+
 /* Camera: 1024 x 768. Edge-to-edge pointing covers about 25 x 20 degrees. */
 #define CAMERA_CENTER_X 512.0f
 #define CAMERA_CENTER_Y 384.0f
@@ -48,7 +60,9 @@
 /* Below this speed (rad/s) movement fades out instead of stopping dead. */
 #define GYRO_FADE 0.03f
 /* Slow aiming is smoothed against tremor; from this speed on nothing is delayed. */
-#define GYRO_SMOOTHING_S 0.04f
+#define GYRO_SMOOTHING_S 0.06f
+/* Tremor goes to and fro, so on average it hardly moves; aiming does. */
+#define GYRO_TREND_S 0.08f
 #define GYRO_DIRECT_SPEED 0.4f
 /* Lets a gamepad that is not held level turn the pointer at full speed. */
 #define YAW_RELAX 1.41f
@@ -272,8 +286,43 @@ static void update_steps(motion_t *motion, uint8_t step_deg)
     }
 }
 
+/* How far the remote leans when the gamepad leans this far. */
+static float pointing_lean(float lean)
+{
+    const float size = fabsf(lean);
+    if (size >= UPRIGHT_LEAN) {
+        return lean;
+    }
+    if (size <= POINTING_LEAN) {
+        return lean * (POINTING_LEAN_SHOWN / POINTING_LEAN);
+    }
+    const float part = (size - POINTING_LEAN) / (UPRIGHT_LEAN - POINTING_LEAN);
+    return copysignf(POINTING_LEAN_SHOWN + part * (UPRIGHT_LEAN - POINTING_LEAN_SHOWN), lean);
+}
+
+static pad_vector_t pointing_tilt(pad_vector_t gravity)
+{
+    const float across = hypotf(gravity.x, gravity.y);
+    const float lean = atan2f(gravity.z, across);
+    const float upright = clampf((fabsf(lean) - POINTING_LEAN) / (UPRIGHT_LEAN - POINTING_LEAN), 0.0f, 1.0f);
+    if (upright >= 1.0f) {
+        return gravity;
+    }
+    const float roll = atan2f(gravity.x, gravity.y);
+    /* The deadzone closes towards half a turn, so upside down stays exact. */
+    const float deadzone = ROLL_DEADZONE * (1.0f - upright);
+    const float beyond_deadzone = fmaxf(fabsf(roll) - deadzone, 0.0f) * (float)M_PI / ((float)M_PI - deadzone);
+    const float shown_roll = copysignf(beyond_deadzone, roll);
+    const float shown_lean = pointing_lean(lean);
+    return (pad_vector_t){cosf(shown_lean) * sinf(shown_roll), cosf(shown_lean) * cosf(shown_roll),
+                          sinf(shown_lean)};
+}
+
 pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_axis_t axis)
 {
+    if (mode == CONTROLLER_MODE_NUNCHUK) {
+        return pointing_tilt(motion->gravity);
+    }
     if (mode != CONTROLLER_MODE_REMOTE) {
         return motion->gravity;
     }
@@ -346,7 +395,7 @@ bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_
     return true;
 }
 
-pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_vector_t tilt)
+pad_vector_t motion_accel(const motion_t *motion, controller_mode_t mode, const uni_gamepad_t *gp, pad_vector_t tilt)
 {
     const pad_vector_t push = add(accel_in_g(gp), scale(motion->gravity, -1.0f));
     /* Wrists turn a gamepad around its middle, where the sensor sits and feels
@@ -356,7 +405,8 @@ pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_v
     const pad_vector_t swing = {-motion->turn.y, motion->turn.x, 0.0f};
     const pad_vector_t shake = add(scale(beyond(push, SHAKE_DEADZONE_G), SHAKE_GAIN),
                                    scale(beyond(swing, SWING_DEADZONE), SWING_GAIN_G));
-    return add(tilt, shake);
+    /* While pointing, games take the direction for the remote's roll and lean. */
+    return mode == CONTROLLER_MODE_NUNCHUK ? scale(tilt, 1.0f + length(shake)) : add(tilt, shake);
 }
 
 wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel)
@@ -372,10 +422,17 @@ wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel)
     }
 }
 
-float shake_offset_g(int64_t now_ms)
+wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, int64_t now_ms)
 {
-    const float phase = (float)(now_ms % SHAKE_PERIOD_MS) / (float)SHAKE_PERIOD_MS;
-    return SHAKE_AMPLITUDE_G * sinf(2.0f * (float)M_PI * phase);
+    const int period_ms = mode == CONTROLLER_MODE_NUNCHUK ? POINTING_SHAKE_PERIOD_MS : SHAKE_PERIOD_MS;
+    const float phase = (float)(now_ms % period_ms) / (float)period_ms;
+    const float wave = SHAKE_AMPLITUDE_G * sinf(2.0f * (float)M_PI * phase);
+    if (mode == CONTROLLER_MODE_NUNCHUK) {
+        /* Only stronger and weaker, never another direction: see motion_accel(). */
+        const float strength = 1.0f + 0.5f * (SHAKE_AMPLITUDE_G + wave);
+        return (wii_accel_t){accel.x * strength, accel.y * strength, accel.z * strength};
+    }
+    return (wii_accel_t){accel.x + wave, accel.y, accel.z + wave};
 }
 
 static int16_t g_to_raw(float g)
@@ -407,16 +464,22 @@ static void update_aim(pointer_t *pointer, const motion_t *motion, float dt_s)
     /* Right-handed: +pitch is nose up, +yaw turns left. */
     const float pitch = motion->turn.x;
     const float yaw = yaw_rate(motion);
-    const float speed = sqrtf(pitch * pitch + yaw * yaw);
+    const float trend_weight = dt_s > 0.0f ? dt_s / (dt_s + GYRO_TREND_S) : 0.0f;
+    pointer->pitch_trend += (pitch - pointer->pitch_trend) * trend_weight;
+    pointer->yaw_trend += (yaw - pointer->yaw_trend) * trend_weight;
+    const float speed = hypotf(pointer->pitch_trend, pointer->yaw_trend);
+    /* What is held back for smoothness still arrives, so no movement is lost. */
+    const float fade = clampf(speed / GYRO_FADE, 0.0f, 1.0f);
+    pointer->pending_pitch += pitch * fade * dt_s;
+    pointer->pending_yaw += yaw * fade * dt_s;
     const float smoothing_s = GYRO_SMOOTHING_S * clampf(1.0f - speed / GYRO_DIRECT_SPEED, 0.0f, 1.0f);
     const float weight = dt_s > 0.0f ? dt_s / (dt_s + smoothing_s) : 0.0f;
-    pointer->pitch_rate += (pitch - pointer->pitch_rate) * weight;
-    pointer->yaw_rate += (yaw - pointer->yaw_rate) * weight;
-
-    const float smooth_speed = hypotf(pointer->pitch_rate, pointer->yaw_rate);
-    const float fade = clampf(smooth_speed / GYRO_FADE, 0.0f, 1.0f);
-    pointer->y += pointer->pitch_rate * fade * dt_s / GYRO_HALF_SCREEN_PITCH;
-    pointer->x -= pointer->yaw_rate * fade * dt_s / GYRO_HALF_SCREEN_YAW;
+    const float pitch_step = pointer->pending_pitch * weight;
+    const float yaw_step = pointer->pending_yaw * weight;
+    pointer->pending_pitch -= pitch_step;
+    pointer->pending_yaw -= yaw_step;
+    pointer->y += pitch_step / GYRO_HALF_SCREEN_PITCH;
+    pointer->x -= yaw_step / GYRO_HALF_SCREEN_YAW;
 }
 
 static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
@@ -441,12 +504,20 @@ void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepa
     pointer->y += y * fabsf(y) * POINTER_STICK_SPEED * dt_s;
 
     if (mode == CONTROLLER_MODE_NUNCHUK) {
-        update_aim(pointer, motion, dt_s);
+        if (motion_is_shaking(motion)) {
+            /* Shaking is not aiming: the pointer stays where it was. */
+            pointer->pending_pitch = 0.0f;
+            pointer->pending_yaw = 0.0f;
+            pointer->pitch_trend = 0.0f;
+            pointer->yaw_trend = 0.0f;
+        } else {
+            update_aim(pointer, motion, dt_s);
+        }
     }
     pointer->x = clampf(pointer->x, -POINTER_LIMIT, POINTER_LIMIT);
     pointer->y = clampf(pointer->y, -POINTER_LIMIT, POINTER_LIMIT);
     if (motion->settled) {
-        update_roll(pointer, map_accel(mode, motion->gravity), dt_s);
+        update_roll(pointer, map_accel(mode, motion_tilt(motion, mode, TILT_AXIS_ALL)), dt_s);
     }
 }
 

@@ -75,7 +75,8 @@ typedef struct {
 typedef struct {
     float x, y;
     float roll;
-    float pitch_rate, yaw_rate; /**< Smoothed gyroscope, rad/s. */
+    float pitch_trend, yaw_trend;     /**< Average gyroscope, rad/s. */
+    float pending_pitch, pending_yaw; /**< Turned, but not shown yet, rad. */
 } pointer_t;
 
 wiimote_extension_t controller_mode_extension(controller_mode_t mode);
@@ -94,15 +95,16 @@ void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamep
 bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_deg, float dt_s);
 /** To-and-fro movement seen just now, wrist twists included. */
 bool motion_is_shaking(const motion_t *motion);
-/** Which way is up. Sideways it moves in firm steps, so a trembling hand does not flicker,
- * and the axes left out stay level. */
+/** Which way is up. With the Nunchuk small angles are toned down, to keep the
+ * pointer on the screen. Sideways it moves in firm steps, so a trembling hand
+ * does not flicker, and the axes left out stay level. */
 pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_axis_t axis);
 /** The tilt plus an amplified shake, so a small flick is enough. */
-pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_vector_t tilt);
+pad_vector_t motion_accel(const motion_t *motion, controller_mode_t mode, const uni_gamepad_t *gp, pad_vector_t tilt);
 /** Turns a gamepad acceleration into the remote's axes for the way it is held. */
 wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel);
-/** A shake gesture for a button: what to add to the accelerometer at time t. */
-float shake_offset_g(int64_t now_ms);
+/** One moment of a full shake gesture. */
+wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, int64_t now_ms);
 wii_accel_raw_t accel_to_raw(wii_accel_t accel);
 
 void pointer_reset(pointer_t *pointer);
