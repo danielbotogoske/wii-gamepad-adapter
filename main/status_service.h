@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 #include "adapter_status.h"
-#include "button_map.h"
+#include "profile.h"
+#include "settings_store.h"
 
 /** First byte written to the command characteristic. */
 typedef enum {
@@ -16,13 +17,19 @@ typedef enum {
     STATUS_COMMAND_RESET_BUTTONS = 4, /**< Mode: back to its default buttons. */
     STATUS_COMMAND_SET_TILT_STEP = 5, /**< Degrees, 0 = smooth. Applies at once. */
     STATUS_COMMAND_SET_TILT_AXIS = 6, /**< tilt_axis_t. Applies at once. */
+    STATUS_COMMAND_CREATE_PROFILE = 7, /**< UTF-8 name: copies the active profile and selects the copy. */
+    STATUS_COMMAND_SELECT_PROFILE = 8, /**< Slot. */
+    STATUS_COMMAND_DELETE_PROFILE = 9, /**< Slot; not 0. */
+    STATUS_COMMAND_SET_COLOR = 10,     /**< Mode, red, green, blue. */
 } status_command_t;
 
 /**
- * Reading the status characteristic returns the status, this byte, the
- * button map (modes x buttons), the tilt step in degrees and the tilt_axis_t.
- * Notifications carry the status alone. A characteristic of its own would be
- * hidden from phones that remember the old service.
+ * Reading the status characteristic returns the status, STATUS_BUTTON_MAP_VERSION,
+ * and the active profile's buttons (modes x buttons), tilt step in degrees and
+ * tilt_axis_t. Then come the active slot, the number of slots, their names
+ * (PROFILE_NAME_SIZE each, empty = free) and a color per mode. New fields go at
+ * the end. Notifications carry the status alone. A characteristic of its own
+ * would be hidden from phones that remember the old service.
  */
 #define STATUS_BUTTON_MAP_VERSION 1
 
@@ -31,14 +38,19 @@ typedef struct {
     /** Returns false when the mode does not exist. */
     bool (*set_mode)(uint8_t mode);
     void (*start_sync)(void);
-    const button_map_t *(*get_button_map)(void);
-    /** These return false when an argument does not exist. */
+    /** What returns bool returns false when an argument does not exist. */
     bool (*set_button)(uint8_t mode, uint8_t button, uint8_t action);
     bool (*reset_buttons)(uint8_t mode);
-    uint8_t (*get_tilt_step)(void);
     bool (*set_tilt_step)(uint8_t degrees);
-    uint8_t (*get_tilt_axis)(void);
     bool (*set_tilt_axis)(uint8_t axis);
+    const profile_t *(*get_profile)(void);
+    const profile_list_t *(*get_profiles)(void);
+    bool (*create_profile)(const uint8_t *name, uint16_t size);
+    bool (*select_profile)(uint8_t slot);
+    bool (*delete_profile)(uint8_t slot);
+    /** One per mode. */
+    const light_color_t *(*get_colors)(void);
+    bool (*set_color)(uint8_t mode, light_color_t color);
 } status_service_callbacks_t;
 
 /** Call once Bluetooth is up (after sm_init). */

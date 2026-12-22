@@ -42,17 +42,33 @@ static hci_con_handle_t s_subscriber = HCI_CON_HANDLE_INVALID;
 static adapter_status_t s_sent;
 static int64_t s_sent_ms;
 
+#define COLORS_SIZE (CONTROLLER_MODE_COUNT * sizeof(light_color_t))
+#define SETTINGS_SIZE (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE)
+
+static void pack_settings(uint8_t out[SETTINGS_SIZE])
+{
+    const profile_t *profile = s_callbacks.get_profile();
+    const profile_list_t *profiles = s_callbacks.get_profiles();
+    *out++ = STATUS_BUTTON_MAP_VERSION;
+    memcpy(out, &profile->buttons, sizeof(button_map_t));
+    out += sizeof(button_map_t);
+    *out++ = profile->tilt_step_deg;
+    *out++ = profile->tilt_axis;
+    *out++ = profiles->active;
+    *out++ = PROFILE_COUNT;
+    memcpy(out, profiles->names, sizeof(profiles->names));
+    out += sizeof(profiles->names);
+    memcpy(out, s_callbacks.get_colors(), COLORS_SIZE);
+}
+
 static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t offset, uint8_t *buffer, uint16_t size)
 {
     if (handle == STATUS_HANDLE) {
         adapter_status_t status;
-        uint8_t packed[ADAPTER_STATUS_SIZE + 1 + sizeof(button_map_t) + 2];
+        uint8_t packed[ADAPTER_STATUS_SIZE + SETTINGS_SIZE];
         s_callbacks.get_status(&status);
         adapter_status_pack(&status, packed);
-        packed[ADAPTER_STATUS_SIZE] = STATUS_BUTTON_MAP_VERSION;
-        memcpy(packed + ADAPTER_STATUS_SIZE + 1, s_callbacks.get_button_map(), sizeof(button_map_t));
-        packed[sizeof(packed) - 2] = s_callbacks.get_tilt_step();
-        packed[sizeof(packed) - 1] = s_callbacks.get_tilt_axis();
+        pack_settings(packed + ADAPTER_STATUS_SIZE);
         return att_read_callback_handle_blob(packed, sizeof(packed), offset, buffer, size);
     }
     if (handle == STATUS_CONFIG_HANDLE) {
@@ -80,28 +96,40 @@ static int subscribe(hci_con_handle_t connection, const uint8_t *data, uint16_t 
     return ATT_ERROR_SUCCESS;
 }
 
-static int run_command(const uint8_t *data, uint16_t size)
+static bool command_is_done(const uint8_t *data, uint16_t size)
 {
-    if (size == 2 && data[0] == STATUS_COMMAND_SET_MODE) {
-        return s_callbacks.set_mode(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    if (size == 0) {
+        return false;
     }
-    if (size == 4 && data[0] == STATUS_COMMAND_SET_BUTTON) {
-        return s_callbacks.set_button(data[1], data[2], data[3]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    const uint8_t *args = data + 1;
+    const uint16_t count = size - 1;
+    switch (data[0]) {
+    case STATUS_COMMAND_SET_MODE:
+        return count == 1 && s_callbacks.set_mode(args[0]);
+    case STATUS_COMMAND_SYNC:
+        if (count == 0) {
+            s_callbacks.start_sync();
+        }
+        return count == 0;
+    case STATUS_COMMAND_SET_BUTTON:
+        return count == 3 && s_callbacks.set_button(args[0], args[1], args[2]);
+    case STATUS_COMMAND_RESET_BUTTONS:
+        return count == 1 && s_callbacks.reset_buttons(args[0]);
+    case STATUS_COMMAND_SET_TILT_STEP:
+        return count == 1 && s_callbacks.set_tilt_step(args[0]);
+    case STATUS_COMMAND_SET_TILT_AXIS:
+        return count == 1 && s_callbacks.set_tilt_axis(args[0]);
+    case STATUS_COMMAND_CREATE_PROFILE:
+        return s_callbacks.create_profile(args, count);
+    case STATUS_COMMAND_SELECT_PROFILE:
+        return count == 1 && s_callbacks.select_profile(args[0]);
+    case STATUS_COMMAND_DELETE_PROFILE:
+        return count == 1 && s_callbacks.delete_profile(args[0]);
+    case STATUS_COMMAND_SET_COLOR:
+        return count == 4 && s_callbacks.set_color(args[0], (light_color_t){args[1], args[2], args[3]});
+    default:
+        return false;
     }
-    if (size == 2 && data[0] == STATUS_COMMAND_RESET_BUTTONS) {
-        return s_callbacks.reset_buttons(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
-    }
-    if (size == 2 && data[0] == STATUS_COMMAND_SET_TILT_STEP) {
-        return s_callbacks.set_tilt_step(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
-    }
-    if (size == 2 && data[0] == STATUS_COMMAND_SET_TILT_AXIS) {
-        return s_callbacks.set_tilt_axis(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
-    }
-    if (size == 1 && data[0] == STATUS_COMMAND_SYNC) {
-        s_callbacks.start_sync();
-        return ATT_ERROR_SUCCESS;
-    }
-    return ATT_ERROR_VALUE_NOT_ALLOWED;
 }
 
 static int on_write(hci_con_handle_t connection, uint16_t handle, uint16_t transaction_mode, uint16_t offset,
@@ -117,7 +145,7 @@ static int on_write(hci_con_handle_t connection, uint16_t handle, uint16_t trans
     case STATUS_CONFIG_HANDLE:
         return subscribe(connection, buffer, size);
     case COMMAND_HANDLE:
-        return run_command(buffer, size);
+        return command_is_done(buffer, size) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
     default:
         return ATT_ERROR_WRITE_NOT_PERMITTED;
     }

@@ -42,11 +42,12 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "nvs.h"
 #include "sdkconfig.h"
 
 #include "gamepad_search.h"
 #include "input_map.h"
+#include "profile.h"
+#include "settings_store.h"
 #include "status_service.h"
 #include "wiimote.h"
 #include "wiimote_btstack.h"
@@ -65,8 +66,6 @@
 #define ADAPTER_ENABLE_BLE 1
 /* Phone panel over Bluetooth LE (web/index.html). Needs ADAPTER_ENABLE_BLE. */
 #define ADAPTER_ENABLE_PANEL 1
-/* Mode on the very first boot; afterwards the last one used is remembered. */
-#define ADAPTER_DEFAULT_MODE CONTROLLER_MODE_CLASSIC
 
 #define SYNC_COMBO_HOLD_MS 3000
 #define FORGET_HOLD_MS 5000
@@ -77,12 +76,7 @@
 #define MODE_PULSE_ON_MS 150
 #define MODE_PULSE_PERIOD_MS 400
 #define IR_DOT_SIZE 3
-#define NVS_NAMESPACE "wii_adapter"
-#define NVS_KEY_MODE "mode"
-#define NVS_KEY_BUTTON_MAP "buttons"
-#define NVS_KEY_TILT_STEP "tilt_step"
-#define NVS_KEY_TILT_AXIS "tilt_axis"
-#define NVS_KEY_GAMEPAD_KNOWN "pad_known"
+#define DIM_LIGHT_DIVISOR 8
 /* Page scan while waiting for a gamepad, in 0.625 ms: 22.5 ms every 320 ms.
  * The normal 11 ms every 1.28 s is what WiimoteAnything uses. */
 #define WAITING_PAGE_SCAN_INTERVAL 0x0200
@@ -133,7 +127,7 @@ static uint16_t s_wii_drops;
 static uint16_t s_gamepad_drops;
 
 static uni_gamepad_t s_gamepad; /* Last report. */
-static controller_mode_t s_mode = ADAPTER_DEFAULT_MODE;
+static controller_mode_t s_mode = PROFILE_DEFAULT_MODE;
 static controller_mode_t s_mode_wanted;
 static int64_t s_mode_combo_since_ms = -1;
 static bool s_mute_until_release; /* The mode shortcut is still held. */
@@ -141,10 +135,15 @@ static int64_t s_plug_extension_at_ms = -1;
 static int s_mode_pulses_left;
 static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
-static button_map_t s_button_map;
-static uint8_t s_tilt_step_deg = TILT_STEP_DEFAULT;
-static tilt_axis_t s_tilt_axis = TILT_AXIS_ALL;
-/* When to store what the panel changed; -1 = nothing to store. */
+static profile_t s_profile; /* The active one, with the latest changes. */
+static profile_list_t s_profiles;
+/* Light bar per mode: blue, green, orange. */
+static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
+    [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
+    [CONTROLLER_MODE_CLASSIC] = {0x00, 0xff, 0x20},
+    [CONTROLLER_MODE_NUNCHUK] = {0xff, 0x40, 0x00},
+};
+/* When to store what changed in the profile; -1 = nothing to store. */
 static int64_t s_save_settings_at_ms = -1;
 static wii_input_t s_input; /* Last input sent. */
 static motion_t s_motion;
@@ -253,18 +252,6 @@ static void start_sync(void)
     wiimote_sync();
 }
 
-static void save_gamepad_known(void)
-{
-    nvs_handle_t nvs;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) {
-        return;
-    }
-    if (nvs_set_u8(nvs, NVS_KEY_GAMEPAD_KNOWN, s_gamepad_known > 0) == ESP_OK) {
-        nvs_commit(nvs);
-    }
-    nvs_close(nvs);
-}
-
 static void forget_everything(void)
 {
     ESP_LOGW(TAG, "Forgetting the Wii and all gamepads");
@@ -276,7 +263,7 @@ static void forget_everything(void)
     }
     uni_bt_del_keys_unsafe();
     s_gamepad_known = 0;
-    save_gamepad_known();
+    settings_save_gamepad_known(s_gamepad_known > 0);
     update_scanning();
 }
 
@@ -289,20 +276,13 @@ static void pad_set_leds(uint8_t mask)
     }
     if (s_pad->report_parser.set_player_leds != NULL) {
         s_pad->report_parser.set_player_leds(s_pad, mask & 0x0f);
-    } else if (s_pad->report_parser.set_lightbar_color != NULL) {
-        /* DualShock 4 and friends: a colour per player (dim when none). */
-        static const uint8_t k_colors[5][3] = {
-            {0x08, 0x08, 0x08}, {0x00, 0x00, 0xff}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0x00, 0xff},
-        };
-        int player = 0;
-        for (int i = 0; i < 4; i++) {
-            if (mask & (1u << i)) {
-                player = i + 1;
-                break;
-            }
-        }
-        s_pad->report_parser.set_lightbar_color(s_pad, k_colors[player][0], k_colors[player][1],
-                                                k_colors[player][2]);
+    }
+    if (s_pad->report_parser.set_lightbar_color != NULL) {
+        /* The mode's color, dimmed while the Wii is not connected. */
+        const light_color_t color = s_colors[s_mode];
+        const int divisor = s_wii_connected ? 1 : DIM_LIGHT_DIVISOR;
+        s_pad->report_parser.set_lightbar_color(s_pad, color.red / divisor, color.green / divisor,
+                                                color.blue / divisor);
     }
 }
 
@@ -348,6 +328,7 @@ static void on_wii_connected(void *user)
     s_auto_reconnect_until_ms = -1;
     s_repage_at_ms = -1;
     ESP_LOGI(TAG, "Wii connected");
+    pad_set_leds(s_wii_leds);
 }
 
 static void on_wii_disconnected(void *user)
@@ -419,7 +400,7 @@ static const wiimote_callbacks_t s_wm_callbacks = {
 
 static void send_buttons(const uni_gamepad_t *gp)
 {
-    map_inputs(&s_button_map, s_mode, gp, &s_input);
+    map_inputs(&s_profile.buttons, s_mode, gp, &s_input);
     for (int i = 0; i < WIIMOTE_BUTTON_COUNT; i++) {
         wiimote_set_button((wiimote_button_t)i, s_input.buttons[i]);
     }
@@ -479,8 +460,9 @@ static void update_motion(const uni_gamepad_t *gp)
         dt_s = 0.1f;
     }
     wii_accel_t accel = {0.0f, 0.0f, 1.0f};
-    if (motion_update(&s_motion, gp, s_tilt_step_deg, dt_s)) {
-        const tilt_axis_t axis = s_input.held_tilt_axis != TILT_AXIS_ALL ? s_input.held_tilt_axis : s_tilt_axis;
+    if (motion_update(&s_motion, gp, s_profile.tilt_step_deg, dt_s)) {
+        const tilt_axis_t axis = s_input.held_tilt_axis != TILT_AXIS_ALL ? s_input.held_tilt_axis
+                                                                                 : (tilt_axis_t)s_profile.tilt_axis;
         const pad_vector_t tilt = motion_tilt(&s_motion, s_mode, axis);
         /* A shake becomes one clean, full gesture, added in send_accel(). With
          * a single axis, no other movement may leak into the tilt either. */
@@ -506,81 +488,15 @@ static void release_all_inputs(void)
 
 /* -------------------------------------------------------------- modes -- */
 
-static controller_mode_t load_mode(void)
+static void save_profile(void)
 {
-    nvs_handle_t nvs;
-    uint8_t stored = ADAPTER_DEFAULT_MODE;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
-        nvs_get_u8(nvs, NVS_KEY_MODE, &stored);
-        nvs_close(nvs);
-    }
-    return stored < CONTROLLER_MODE_COUNT ? (controller_mode_t)stored : ADAPTER_DEFAULT_MODE;
+    s_save_settings_at_ms = -1;
+    settings_save_profile(s_profiles.active, &s_profile);
 }
 
-static void save_mode(controller_mode_t mode)
+static void save_profile_soon(void)
 {
-    nvs_handle_t nvs;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
-    if (err == ESP_OK) {
-        err = nvs_set_u8(nvs, NVS_KEY_MODE, (uint8_t)mode);
-        if (err == ESP_OK) {
-            err = nvs_commit(nvs);
-        }
-        nvs_close(nvs);
-    }
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Could not save the mode: %s", esp_err_to_name(err));
-    }
-}
-
-static void load_settings(void)
-{
-    button_map_t stored;
-    size_t size = sizeof(stored);
-    nvs_handle_t nvs;
-    button_map_reset_all(&s_button_map);
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
-        return;
-    }
-    if (nvs_get_blob(nvs, NVS_KEY_BUTTON_MAP, &stored, &size) == ESP_OK && size == sizeof(stored)) {
-        s_button_map = stored;
-        button_map_repair(&s_button_map);
-    }
-    uint8_t step;
-    if (nvs_get_u8(nvs, NVS_KEY_TILT_STEP, &step) == ESP_OK && step <= TILT_STEP_MAX) {
-        s_tilt_step_deg = step;
-    }
-    uint8_t axis;
-    if (nvs_get_u8(nvs, NVS_KEY_TILT_AXIS, &axis) == ESP_OK && axis < TILT_AXIS_COUNT) {
-        s_tilt_axis = (tilt_axis_t)axis;
-    }
-    uint8_t known;
-    if (nvs_get_u8(nvs, NVS_KEY_GAMEPAD_KNOWN, &known) == ESP_OK) {
-        s_gamepad_known = known != 0;
-    }
-    nvs_close(nvs);
-}
-
-static void save_settings(void)
-{
-    nvs_handle_t nvs;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
-    if (err == ESP_OK) {
-        err = nvs_set_blob(nvs, NVS_KEY_BUTTON_MAP, &s_button_map, sizeof(s_button_map));
-        if (err == ESP_OK) {
-            err = nvs_set_u8(nvs, NVS_KEY_TILT_STEP, s_tilt_step_deg);
-        }
-        if (err == ESP_OK) {
-            err = nvs_set_u8(nvs, NVS_KEY_TILT_AXIS, (uint8_t)s_tilt_axis);
-        }
-        if (err == ESP_OK) {
-            err = nvs_commit(nvs);
-        }
-        nvs_close(nvs);
-    }
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Could not save the settings: %s", esp_err_to_name(err));
-    }
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
 }
 
 static void switch_mode(controller_mode_t mode)
@@ -598,7 +514,9 @@ static void switch_mode(controller_mode_t mode)
      * the "extension connected" bit unchanged and the console unaware. */
     wiimote_set_extension(WIIMOTE_EXT_NONE);
     s_plug_extension_at_ms = now_ms() + EXTENSION_SWAP_MS;
-    save_mode(mode);
+    s_profile.mode = (uint8_t)mode;
+    save_profile();
+    pad_set_leds(s_wii_leds);
 }
 
 /* Returns true while the shortcut is held: its buttons are not for the game. */
@@ -703,11 +621,10 @@ static bool panel_set_mode(uint8_t mode)
 
 static bool panel_set_button(uint8_t mode, uint8_t button, uint8_t action)
 {
-    if (!button_map_set(&s_button_map, mode, button, action)) {
+    if (!button_map_set(&s_profile.buttons, mode, button, action)) {
         return false;
     }
-    /* The next gamepad report already uses it; storing can wait for a pause. */
-    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    save_profile_soon();
     return true;
 }
 
@@ -716,8 +633,8 @@ static bool panel_reset_buttons(uint8_t mode)
     if (mode >= CONTROLLER_MODE_COUNT) {
         return false;
     }
-    button_map_reset(&s_button_map, (controller_mode_t)mode);
-    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    button_map_reset(&s_profile.buttons, (controller_mode_t)mode);
+    save_profile_soon();
     return true;
 }
 
@@ -726,14 +643,9 @@ static bool panel_set_tilt_step(uint8_t degrees)
     if (degrees > TILT_STEP_MAX) {
         return false;
     }
-    s_tilt_step_deg = degrees;
-    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    s_profile.tilt_step_deg = degrees;
+    save_profile_soon();
     return true;
-}
-
-static uint8_t panel_get_tilt_step(void)
-{
-    return s_tilt_step_deg;
 }
 
 static bool panel_set_tilt_axis(uint8_t axis)
@@ -741,32 +653,101 @@ static bool panel_set_tilt_axis(uint8_t axis)
     if (axis >= TILT_AXIS_COUNT) {
         return false;
     }
-    s_tilt_axis = (tilt_axis_t)axis;
-    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    s_profile.tilt_axis = axis;
+    save_profile_soon();
     return true;
 }
 
-static uint8_t panel_get_tilt_axis(void)
+static const profile_t *panel_get_profile(void)
 {
-    return (uint8_t)s_tilt_axis;
+    return &s_profile;
 }
 
-static const button_map_t *panel_get_button_map(void)
+static const profile_list_t *panel_get_profiles(void)
 {
-    return &s_button_map;
+    return &s_profiles;
+}
+
+static void activate_slot(uint8_t slot)
+{
+    s_profiles.active = slot;
+    settings_save_active_slot(slot);
+}
+
+/* The new profile starts as a copy of the active one. */
+static bool panel_create_profile(const uint8_t *name, uint16_t size)
+{
+    const uint8_t slot = profile_free_slot(&s_profiles);
+    profile_t created = s_profile;
+    if (slot >= PROFILE_COUNT || !profile_set_name(&created, name, size)) {
+        return false;
+    }
+    save_profile();
+    s_profile = created;
+    memcpy(s_profiles.names[slot], created.name, PROFILE_NAME_SIZE);
+    activate_slot(slot);
+    save_profile();
+    return true;
+}
+
+static bool panel_select_profile(uint8_t slot)
+{
+    if (!profile_exists(&s_profiles, slot)) {
+        return false;
+    }
+    save_profile();
+    if (!settings_load_profile(slot, &s_profile)) {
+        return false;
+    }
+    activate_slot(slot);
+    switch_mode((controller_mode_t)s_profile.mode);
+    return true;
+}
+
+static bool panel_delete_profile(uint8_t slot)
+{
+    if (slot == 0 || !profile_exists(&s_profiles, slot)) {
+        return false;
+    }
+    if (slot == s_profiles.active && !panel_select_profile(0)) {
+        return false;
+    }
+    settings_erase_profile(slot);
+    memset(s_profiles.names[slot], 0, PROFILE_NAME_SIZE);
+    return true;
+}
+
+static const light_color_t *panel_get_colors(void)
+{
+    return s_colors;
+}
+
+static bool panel_set_color(uint8_t mode, light_color_t color)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    s_colors[mode] = color;
+    settings_save_colors(s_colors);
+    pad_set_leds(s_wii_leds);
+    return true;
 }
 
 static const status_service_callbacks_t s_panel_callbacks = {
     .get_status = panel_get_status,
     .set_mode = panel_set_mode,
     .start_sync = start_sync,
-    .get_button_map = panel_get_button_map,
     .set_button = panel_set_button,
     .reset_buttons = panel_reset_buttons,
-    .get_tilt_step = panel_get_tilt_step,
     .set_tilt_step = panel_set_tilt_step,
-    .get_tilt_axis = panel_get_tilt_axis,
     .set_tilt_axis = panel_set_tilt_axis,
+    .get_profile = panel_get_profile,
+    .get_profiles = panel_get_profiles,
+    .create_profile = panel_create_profile,
+    .select_profile = panel_select_profile,
+    .delete_profile = panel_delete_profile,
+    .get_colors = panel_get_colors,
+    .set_color = panel_set_color,
 };
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */
@@ -869,7 +850,7 @@ static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
     int8_t known = d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR;
     if (s_gamepad_known != known) {
         s_gamepad_known = known;
-        save_gamepad_known();
+        settings_save_gamepad_known(s_gamepad_known > 0);
     }
     ESP_LOGI(TAG, "Gamepad ready: %s, %s (%s, %s)", d->name, uni_gamepad_get_model_name(d->controller_type),
              bd_addr_to_str(d->conn.btaddr), d->conn.protocol == UNI_BT_CONN_PROTOCOL_BLE ? "BLE" : "Classic");
@@ -1016,8 +997,7 @@ static void tick(btstack_timer_source_t *ts)
     update_scanning();
     tick_modes(now);
     if (s_save_settings_at_ms >= 0 && now >= s_save_settings_at_ms) {
-        s_save_settings_at_ms = -1;
-        save_settings();
+        save_profile();
     }
 #if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
     measure_timing(now);
@@ -1058,8 +1038,11 @@ int app_main(void)
     /* 2. WiimoteAnything before Bluepad32, so it sees the console first.
      *    Non-console traffic on the HID PSMs goes to Bluepad32. */
     wiimote_btstack_set_fallback_handler(uni_bt_packet_handler);
-    s_mode = load_mode();
-    load_settings();
+    settings_load_profiles(&s_profiles, &s_profile);
+    settings_load_colors(s_colors);
+    s_gamepad_known = settings_load_gamepad_known();
+    s_mode = (controller_mode_t)s_profile.mode;
+    ESP_LOGI(TAG, "Profile %u: %.*s", s_profiles.active, PROFILE_NAME_SIZE, s_profile.name);
     ESP_LOGI(TAG, "Mode: %s", controller_mode_name(s_mode));
     const wiimote_config_t wm_cfg = {
         .extension = controller_mode_extension(s_mode),

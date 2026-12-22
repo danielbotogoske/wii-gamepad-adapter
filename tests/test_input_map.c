@@ -6,6 +6,7 @@
 
 #include "adapter_status.h"
 #include "input_map.h"
+#include "profile.h"
 #include "wiimote_proto.h"
 
 static int g_fails;
@@ -434,6 +435,37 @@ static void test_remapping(void)
     CHECK(map.actions[CONTROLLER_MODE_CLASSIC][PAD_L2] == ACTION_R);
 }
 
+static void test_profiles(void)
+{
+    profile_t profile;
+    profile_list_t list = {0};
+    const uint8_t longest[PROFILE_NAME_SIZE + 1] = "Monster Hunter Tri+";
+    _Static_assert(sizeof(profile_t) == PROFILE_NAME_SIZE + 3 + sizeof(button_map_t), "stored without padding");
+    profile_reset(&profile);
+    CHECK(strcmp(profile.name, PROFILE_DEFAULT_NAME) == 0 && profile.tilt_step_deg == TILT_STEP_DEFAULT);
+    CHECK(profile_set_name(&profile, longest, PROFILE_NAME_SIZE));
+    CHECK(memcmp(profile.name, "Monster Hunter Tri", PROFILE_NAME_SIZE) == 0);
+    CHECK(!profile_set_name(&profile, longest, PROFILE_NAME_SIZE + 1) && !profile_set_name(&profile, longest, 0));
+    CHECK(profile_set_name(&profile, (const uint8_t *)"Wario", 5) && strcmp(profile.name, "Wario") == 0);
+
+    profile.mode = 9;
+    profile.tilt_axis = 9;
+    profile.tilt_step_deg = 200;
+    profile.buttons.actions[0][0] = 200;
+    profile_repair(&profile);
+    CHECK(profile.mode == PROFILE_DEFAULT_MODE && profile.tilt_axis == TILT_AXIS_ALL);
+    CHECK(profile.tilt_step_deg == TILT_STEP_DEFAULT && profile.buttons.actions[0][0] == ACTION_UP);
+    CHECK(strcmp(profile.name, "Wario") == 0);
+
+    CHECK(profile_free_slot(&list) == 1 && !profile_exists(&list, 1) && !profile_exists(&list, PROFILE_COUNT));
+    for (int slot = 0; slot < PROFILE_COUNT; slot++) {
+        list.names[slot][0] = 'a';
+    }
+    CHECK(profile_free_slot(&list) == PROFILE_COUNT);
+    list.names[3][0] = '\0';
+    CHECK(profile_free_slot(&list) == 3 && profile_exists(&list, 4));
+}
+
 static bool saw_status(wiimote_proto_t *proto, bool plugged)
 {
     uint8_t pkt[32];
@@ -511,6 +543,7 @@ int main(void)
     test_report_timing();
     test_swap_is_announced();
     test_status();
+    test_profiles();
     printf(g_fails ? "%d checks failed\n" : "all input map tests passed\n", g_fails);
     return g_fails != 0;
 }

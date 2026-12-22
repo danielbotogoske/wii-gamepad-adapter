@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: MIT */
+#include "profile.h"
+
+#include <string.h>
+
+void profile_reset(profile_t *profile)
+{
+    *profile = (profile_t){
+        .name = PROFILE_DEFAULT_NAME,
+        .mode = PROFILE_DEFAULT_MODE,
+        .tilt_step_deg = TILT_STEP_DEFAULT,
+        .tilt_axis = TILT_AXIS_ALL,
+    };
+    button_map_reset_all(&profile->buttons);
+}
+
+void profile_repair(profile_t *profile)
+{
+    if (profile->name[0] == '\0') {
+        profile_set_name(profile, (const uint8_t *)PROFILE_DEFAULT_NAME, strlen(PROFILE_DEFAULT_NAME));
+    }
+    if (profile->mode >= CONTROLLER_MODE_COUNT) {
+        profile->mode = PROFILE_DEFAULT_MODE;
+    }
+    if (profile->tilt_step_deg > TILT_STEP_MAX) {
+        profile->tilt_step_deg = TILT_STEP_DEFAULT;
+    }
+    if (profile->tilt_axis >= TILT_AXIS_COUNT) {
+        profile->tilt_axis = TILT_AXIS_ALL;
+    }
+    button_map_repair(&profile->buttons);
+}
+
+bool profile_set_name(profile_t *profile, const uint8_t *name, size_t size)
+{
+    if (size == 0 || size > PROFILE_NAME_SIZE || memchr(name, '\0', size) != NULL) {
+        return false;
+    }
+    memset(profile->name, 0, sizeof(profile->name));
+    memcpy(profile->name, name, size);
+    return true;
+}
+
+bool profile_exists(const profile_list_t *list, uint8_t slot)
+{
+    return slot < PROFILE_COUNT && list->names[slot][0] != '\0';
+}
+
+uint8_t profile_free_slot(const profile_list_t *list)
+{
+    uint8_t slot = 1;
+    while (slot < PROFILE_COUNT && profile_exists(list, slot)) {
+        slot++;
+    }
+    return slot;
+}
