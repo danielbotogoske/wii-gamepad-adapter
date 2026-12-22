@@ -103,8 +103,9 @@ pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_ax
 pad_vector_t motion_accel(const motion_t *motion, controller_mode_t mode, const uni_gamepad_t *gp, pad_vector_t tilt);
 /** Turns a gamepad acceleration into the remote's axes for the way it is held. */
 wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel);
-/** One moment of a full shake gesture. */
-wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, int64_t now_ms);
+/** One moment of a full shake gesture. Games compare reports, not times, so it
+ * moves on with every report the console got. */
+wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, uint32_t report);
 wii_accel_raw_t accel_to_raw(wii_accel_t accel);
 
 void pointer_reset(pointer_t *pointer);

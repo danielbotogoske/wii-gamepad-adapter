@@ -420,10 +420,10 @@ static void send_accel(wii_accel_t accel)
     wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
     if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || gamepad_is_shaken())) {
-        accel = add_shake(s_mode, accel, now_ms());
+        accel = add_shake(s_mode, accel, wiimote_reports_sent());
     }
     if (s_input.shake_nunchuk) {
-        nunchuk = add_shake(CONTROLLER_MODE_REMOTE, nunchuk, now_ms());
+        nunchuk = add_shake(CONTROLLER_MODE_REMOTE, nunchuk, wiimote_reports_sent());
     }
     const wii_accel_raw_t remote_raw = accel_to_raw(accel);
     const wii_accel_raw_t nunchuk_raw = accel_to_raw(nunchuk);

@@ -167,7 +167,7 @@ static void test_tilt_does_not_flicker(uint8_t step_deg, float tremor_deg)
             changes += i > 0 && y != before;
             before = y;
         }
-        CHECK(changes <= 1);
+        CHECK(changes <= (step_deg > 0 ? 1 : 2));
         const float shown = asinf(((float)before - 512.0f) / 106.0f) / degree;
         CHECK(fabsf(shown + center) < 0.8f * (float)step_deg + tremor_deg + 0.7f);
     }
@@ -204,7 +204,20 @@ static void test_changing_the_step(void)
     motion_update(&m, &gp, 20, 0.005f);
     CHECK(NEAR(m.roll_step / degree, -20.0f));
     motion_update(&m, &gp, 0, 0.005f);
-    CHECK(NEAR(m.roll_step / degree, -17.0f));
+    CHECK(fabsf(m.roll_step / degree + 17.0f) < 1.6f);
+}
+
+/* Without steps the tilt keeps up with the hand, yet a tremor stays invisible. */
+static void test_smooth_tilt(void)
+{
+    const float degree = (float)M_PI / 180.0f;
+    motion_t m = {0};
+    for (int i = 0; i <= 600; i++) {
+        const float roll = (-60.0f + 0.2f * (float)i) * degree;
+        const uni_gamepad_t gp = {.accel = {G * sinf(roll), G * cosf(roll), 0}, .gyro = {0, 0, 40.0f * degree}};
+        motion_update(&m, &gp, 0, 0.005f);
+        CHECK(fabsf(m.roll_step - roll) < 2.5f * degree);
+    }
 }
 
 /* One axis: moving the other one, or pushing the gamepad about, changes nothing. */
@@ -257,8 +270,9 @@ static void test_pointing_tilt(void)
         const motion_t m = {.gravity = {sinf((float)roll * degree), cosf((float)roll * degree), 0}, .settled = true};
         const pad_vector_t tilt = motion_tilt(&m, CONTROLLER_MODE_NUNCHUK, TILT_AXIS_ALL);
         const float shown = atan2f(tilt.x, tilt.y) / degree;
-        CHECK(shown >= before && (roll == -179 || shown - before < 1.2f));
-        CHECK((abs(roll) < 10) == (shown == 0.0f));
+        CHECK(shown >= before && (roll == -179 || shown - before < 1.5f));
+        CHECK((abs(roll) <= 4) == (shown == 0.0f));
+        CHECK(abs(roll) < 15 || fabsf(shown - (float)roll) < 0.1f);
         before = shown;
     }
 }
@@ -473,11 +487,11 @@ static void test_report_timing(void)
     CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1002) > 0 && (pkt[3] & 0x08) != 0);
     wiimote_proto_set_button(&proto, WIIMOTE_BUTTON_A, true);
     CHECK(wiimote_proto_poll(&proto, pkt, sizeof(pkt), 1003) == 0);
-    /* Polled every 4 ms, which does not divide the 10 ms period. */
+    /* Polled every 4 ms, which does not divide the 5 ms period. */
     for (uint32_t t = 2000; t < 3000; t += 4) {
         sent += wiimote_proto_poll(&proto, pkt, sizeof(pkt), t) > 0;
     }
-    CHECK(sent >= 99 && sent <= 101);
+    CHECK(sent >= 198 && sent <= 202);
 }
 
 static void test_remapping(void)
@@ -606,6 +620,7 @@ int main(void)
     test_tilt(true, 0.2f, 0.05f);
     test_tilt(false, 1.0f, 0.15f);
     test_hand_tremor_is_quiet();
+    test_tilt_does_not_flicker(0, 0.7f);
     test_tilt_does_not_flicker(5, 1.4f);
     test_tilt_does_not_flicker(10, 2.8f);
     test_tilt_does_not_flicker(20, 5.5f);
@@ -613,6 +628,7 @@ int main(void)
     test_tilt_steps(10, 12);
     test_tilt_steps(20, 6);
     test_changing_the_step();
+    test_smooth_tilt();
     test_single_tilt_axis();
     test_held_tilt_button();
     test_pointing_tilt();

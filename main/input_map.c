@@ -12,10 +12,11 @@
 #define ACCEL_ZERO 512.0f
 #define ACCEL_ONE_G 106.0f
 #define SHAKE_AMPLITUDE_G 2.5f
+#define WII_REPORT_PERIOD_MS 5
 #define SHAKE_PERIOD_MS 160
-/* While pointing. Super Mario Galaxy compares samples 200 ms apart and takes a
- * pause of 60 ms for a new shake: with this period one shake stays one spin. */
-#define POINTING_SHAKE_PERIOD_MS 120
+/* While pointing. Super Mario Galaxy compares samples 100 ms apart and takes a
+ * pause of 30 ms for a new shake: with this period one shake stays one spin. */
+#define POINTING_SHAKE_PERIOD_MS 60
 
 /* Motion sensors. Raise the gains for an even lighter shake. */
 #define SHAKE_GAIN 2.5f
@@ -24,11 +25,16 @@
 #define SWING_DEADZONE 2.0f  /* rad/s: slower turns are just aiming */
 /* To and fro within the window: a shake. It then lasts for the hold time. */
 #define TWIST_THRESHOLD 2.5f /* rad/s */
+/* Sideways games steer by rolling: only a hard to and fro is a shake there. */
+#define ROLL_TWIST_THRESHOLD 3.5f
 #define PUSH_THRESHOLD_G 0.5f
 #define SHAKE_WINDOW_S 0.3f
 #define SHAKE_HOLD_S 0.3f
 /* How far past the edge of a tilt step the hand must go, as a part of the step. */
 #define TILT_MARGIN 0.3f
+/* Without steps the tilt follows the hand this closely: less than a real remote
+ * can feel after its own noise, but more than a tremor. */
+#define TILT_PLAY 0.026f /* 1.5 degrees */
 /* Long, so moving the gamepad about does not pass for a tilt. */
 #define GRAVITY_SMOOTHING_S 1.0f
 #define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
@@ -42,7 +48,8 @@
 #define POINTING_LEAN 0.87f        /* 50 degrees of the gamepad ... */
 #define POINTING_LEAN_SHOWN 0.44f  /* ... are 25 degrees of the remote */
 #define UPRIGHT_LEAN 1.22f         /* from 70 degrees on it is exact */
-#define ROLL_DEADZONE 0.17f        /* 10 degrees */
+#define ROLL_DEADZONE 0.07f        /* 4 degrees: a crooked grip */
+#define ROLL_EXACT 0.26f           /* from 15 degrees on it is exact */
 
 /* Camera: 1024 x 768. Edge-to-edge pointing covers about 25 x 20 degrees. */
 #define CAMERA_CENTER_X 512.0f
@@ -257,7 +264,8 @@ static void detect_shake(motion_t *motion, pad_vector_t turn, pad_vector_t push,
     const float pushes[] = {push.x, push.y, push.z};
     bool reversed = false;
     for (int i = 0; i < 3; i++) {
-        reversed |= swing_reversed(&motion->swings[i], twists[i], TWIST_THRESHOLD, dt_s);
+        const float twist = i == 2 ? ROLL_TWIST_THRESHOLD : TWIST_THRESHOLD;
+        reversed |= swing_reversed(&motion->swings[i], twists[i], twist, dt_s);
         reversed |= swing_reversed(&motion->swings[i + 3], pushes[i], PUSH_THRESHOLD_G, dt_s);
     }
     motion->shake_left_s = reversed ? SHAKE_HOLD_S : fmaxf(motion->shake_left_s - dt_s, 0.0f);
@@ -265,10 +273,10 @@ static void detect_shake(motion_t *motion, pad_vector_t turn, pad_vector_t push,
 
 static float hold_step(float held, float angle, float step)
 {
-    if (step <= 0.0f) {
-        return angle;
-    }
     const float off = remainderf(angle - held, 2.0f * (float)M_PI);
+    if (step <= 0.0f) {
+        return fabsf(off) <= TILT_PLAY ? held : angle - copysignf(TILT_PLAY, off);
+    }
     /* The step may have been changed since. */
     const float held_step = roundf(held / step) * step;
     return fabsf(off) <= step * (0.5f + TILT_MARGIN) ? held_step : roundf(angle / step) * step;
@@ -300,6 +308,16 @@ static float pointing_lean(float lean)
     return copysignf(POINTING_LEAN_SHOWN + part * (UPRIGHT_LEAN - POINTING_LEAN_SHOWN), lean);
 }
 
+/* The deadzone is made up for soon after, so a real roll is shown in full. */
+static float pointing_roll(float roll, float deadzone)
+{
+    const float size = fabsf(roll);
+    if (size >= ROLL_EXACT) {
+        return roll;
+    }
+    return copysignf(fmaxf(size - deadzone, 0.0f) * ROLL_EXACT / (ROLL_EXACT - deadzone), roll);
+}
+
 static pad_vector_t pointing_tilt(pad_vector_t gravity)
 {
     const float across = hypotf(gravity.x, gravity.y);
@@ -309,10 +327,7 @@ static pad_vector_t pointing_tilt(pad_vector_t gravity)
         return gravity;
     }
     const float roll = atan2f(gravity.x, gravity.y);
-    /* The deadzone closes towards half a turn, so upside down stays exact. */
-    const float deadzone = ROLL_DEADZONE * (1.0f - upright);
-    const float beyond_deadzone = fmaxf(fabsf(roll) - deadzone, 0.0f) * (float)M_PI / ((float)M_PI - deadzone);
-    const float shown_roll = copysignf(beyond_deadzone, roll);
+    const float shown_roll = pointing_roll(roll, ROLL_DEADZONE * (1.0f - upright));
     const float shown_lean = pointing_lean(lean);
     return (pad_vector_t){cosf(shown_lean) * sinf(shown_roll), cosf(shown_lean) * cosf(shown_roll),
                           sinf(shown_lean)};
@@ -422,10 +437,10 @@ wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel)
     }
 }
 
-wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, int64_t now_ms)
+wii_accel_t add_shake(controller_mode_t mode, wii_accel_t accel, uint32_t report)
 {
-    const int period_ms = mode == CONTROLLER_MODE_NUNCHUK ? POINTING_SHAKE_PERIOD_MS : SHAKE_PERIOD_MS;
-    const float phase = (float)(now_ms % period_ms) / (float)period_ms;
+    const uint32_t period_ms = mode == CONTROLLER_MODE_NUNCHUK ? POINTING_SHAKE_PERIOD_MS : SHAKE_PERIOD_MS;
+    const float phase = (float)(report * WII_REPORT_PERIOD_MS % period_ms) / (float)period_ms;
     const float wave = SHAKE_AMPLITUDE_G * sinf(2.0f * (float)M_PI * phase);
     if (mode == CONTROLLER_MODE_NUNCHUK) {
         /* Only stronger and weaker, never another direction: see motion_accel(). */
