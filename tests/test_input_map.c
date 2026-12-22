@@ -250,6 +250,45 @@ static void test_single_tilt_axis(void)
     }
 }
 
+static float pressed_roll_deg(motion_t *m, float level, uint8_t step_deg, tilt_axis_t axis)
+{
+    for (int i = 0; i < 200; i++) {
+        motion_press_tilt(m, level, 45, step_deg, 0.005f);
+    }
+    const pad_vector_t tilt = motion_tilt(m, CONTROLLER_MODE_REMOTE, axis);
+    return atan2f(tilt.x, tilt.y) * 180.0f / (float)M_PI;
+}
+
+static void test_tilt_buttons(void)
+{
+    button_map_t map;
+    wii_input_t in;
+    button_map_reset_all(&map);
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_NUNCHUK, PAD_L2, ACTION_TILT_LEFT));
+    CHECK(button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_L2, ACTION_TILT_LEFT));
+    CHECK(button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_R2, ACTION_TILT_RIGHT));
+    const uni_gamepad_t half_right = {.throttle = 512};
+    map_inputs(&map, CONTROLLER_MODE_REMOTE, &half_right, &in);
+    CHECK(NEAR(in.tilt, -0.5f) && pressed_count(&in) == 0);
+
+    /* Left leans like steering left: the right side of the gamepad goes up. */
+    motion_t m = {0};
+    CHECK(NEAR(pressed_roll_deg(&m, 1.0f, 10, TILT_AXIS_ALL), 45.0f));
+    CHECK(NEAR(pressed_roll_deg(&m, 0.5f, 10, TILT_AXIS_ALL), 20.0f));
+    CHECK(NEAR(pressed_roll_deg(&m, 0.0f, 10, TILT_AXIS_ALL), 0.0f));
+    CHECK(NEAR(pressed_roll_deg(&m, -1.0f, 0, TILT_AXIS_ALL), -45.0f));
+
+    /* The gamepad's own tilt adds up, unless only the buttons count. */
+    m.roll_step = 0.1745f;
+    CHECK(NEAR(pressed_roll_deg(&m, 1.0f, 10, TILT_AXIS_ALL), 55.0f));
+    CHECK(NEAR(pressed_roll_deg(&m, 1.0f, 10, TILT_AXIS_NONE), 45.0f));
+
+    /* It gets there quickly, but does not jump. */
+    m = (motion_t){0};
+    motion_press_tilt(&m, 1.0f, 45, 10, 0.005f);
+    CHECK(m.button_roll > 0.0f && m.button_roll < 0.05f);
+}
+
 /* Games drop the pointer from 45 degrees of lean on. */
 static void test_pointing_tilt(void)
 {
@@ -296,11 +335,11 @@ static void test_shake_keeps_pointing(void)
     motion_t m = {.gravity = {0, 1, 0}, .turn = {1.0f, -1.0f, 0}, .settled = true, .shake_left_s = 0.2f};
     pointer_t p;
     pointer_reset(&p);
-    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.1f);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.1f);
     CHECK(p.x == 0.0f && p.y == 0.0f);
     m.shake_left_s = 0.0f;
     for (int i = 0; i < 25; i++) {
-        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.004f);
     }
     CHECK(p.x > 0.2f && p.y > 0.2f);
 }
@@ -316,7 +355,7 @@ static void test_tremor_does_not_move_the_pointer(void)
     for (int i = 0; i < 1000; i++) {
         const float turn = 2.0f * (float)M_PI * 8.0f;
         m.turn.y = 0.007f * turn * cosf(turn * (float)i * 0.004f);
-        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.004f);
         if (i > 250) {
             lowest = fminf(lowest, p.x);
             highest = fmaxf(highest, p.x);
@@ -327,7 +366,7 @@ static void test_tremor_does_not_move_the_pointer(void)
     pointer_reset(&p);
     for (int i = 0; i < 250; i++) {
         m.turn.y = i < 50 ? -0.8f : 0.0f; /* 0.16 rad */
-        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.004f);
     }
     CHECK(fabsf(p.x - 0.16f / 0.22f) < 0.03f);
 }
@@ -414,22 +453,51 @@ static void test_pointer(void)
     CHECK(!dots[0].visible && !dots[1].visible);
 
     /* The bar goes left and down in the camera. */
-    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &turning, 0.1f);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &turning, 0.1f);
     CHECK(p.x > 0.3f && p.y > 0.3f);
     pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, dots);
     CHECK(dots[0].x + dots[1].x < 1024 && dots[0].y < 384);
 
     pointer_reset(&p);
-    pointer_update(&p, CONTROLLER_MODE_REMOTE, &none, &turning, 0.1f);
+    pointer_update(&p, CONTROLLER_MODE_REMOTE, POINTER_SOURCE_BOTH, &none, &turning, 0.1f);
     CHECK(p.x == 0 && p.y == 0); /* no gyro pointing sideways */
 
     uni_gamepad_t stick = {.axis_rx = 511, .axis_ry = -511};
     for (int i = 0; i < 500; i++) {
-        pointer_update(&p, CONTROLLER_MODE_REMOTE, &stick, &still, 0.02f);
+        pointer_update(&p, CONTROLLER_MODE_REMOTE, POINTER_SOURCE_BOTH, &stick, &still, 0.02f);
     }
     CHECK(p.x > 1.0f && p.x < 1.3f && p.y > 1.0f);
     pointer_to_dots(&p, CONTROLLER_MODE_REMOTE, dots);
     CHECK(dots[0].visible && dots[1].visible);
+}
+
+static void test_pointer_source(void)
+{
+    const uni_gamepad_t stick = {.axis_rx = 511};
+    const motion_t turning_up = {.gravity = {0, 1, 0}, .turn = {1.0f, 0, 0}, .settled = true};
+    pointer_t p;
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_STICK, &stick, &turning_up, 0.1f);
+    CHECK(p.x > 0.1f && p.y == 0);
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_GYRO, &stick, &turning_up, 0.1f);
+    CHECK(p.x == 0 && p.y > 0.1f);
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_REMOTE, POINTER_SOURCE_GYRO, &stick, &turning_up, 0.1f);
+    CHECK(p.x > 0.1f && p.y == 0); /* sideways there is only the stick */
+
+    CHECK(pointer_source_switched(POINTER_SOURCE_BOTH) == POINTER_SOURCE_STICK);
+    CHECK(pointer_source_switched(POINTER_SOURCE_GYRO) == POINTER_SOURCE_STICK);
+    CHECK(pointer_source_switched(POINTER_SOURCE_STICK) == POINTER_SOURCE_BOTH);
+
+    button_map_t map;
+    wii_input_t in;
+    const uni_gamepad_t l3 = {.buttons = BUTTON_THUMB_L};
+    button_map_reset_all(&map);
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_L3, ACTION_SWITCH_POINTER));
+    CHECK(button_map_set(&map, CONTROLLER_MODE_NUNCHUK, PAD_L3, ACTION_SWITCH_POINTER));
+    map_inputs(&map, CONTROLLER_MODE_NUNCHUK, &l3, &in);
+    CHECK(in.switch_pointer && pressed_count(&in) == 0);
 }
 
 /* Leaning the gamepad back must not slow down turning left and right. */
@@ -441,7 +509,7 @@ static void test_leaning_back(void)
     const uni_gamepad_t none = {0};
     pointer_t p;
     pointer_reset(&p);
-    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.1f);
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.1f);
     CHECK(NEAR(p.x, 0.1f / 0.22f) && NEAR(p.y, 0.0f));
 }
 
@@ -453,7 +521,7 @@ static void test_slow_aim_and_bias(void)
     pointer_t p;
     pointer_reset(&p);
     for (int i = 0; i < 200; i++) {
-        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &crawl, 0.005f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &crawl, 0.005f);
     }
     CHECK(p.x > 0.02f);
 
@@ -466,7 +534,7 @@ static void test_slow_aim_and_bias(void)
     pointer_reset(&p);
     for (int i = 0; i < 2500; i++) {
         motion_update(&m, &rest, s_step_deg, 0.004f);
-        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_BOTH, &none, &m, 0.004f);
     }
     CHECK(fabsf(p.x) < 0.005f && fabsf(p.y) < 0.005f);
 }
@@ -536,7 +604,7 @@ static void test_profiles(void)
     profile_t profile;
     profile_list_t list = {0};
     const uint8_t longest[PROFILE_NAME_SIZE + 1] = "Monster Hunter Tri+";
-    _Static_assert(sizeof(profile_t) == PROFILE_NAME_SIZE + 3 + sizeof(button_map_t), "stored without padding");
+    _Static_assert(sizeof(profile_t) == PROFILE_NAME_SIZE + 5 + sizeof(button_map_t), "stored without padding");
     profile_reset(&profile);
     CHECK(strcmp(profile.name, PROFILE_DEFAULT_NAME) == 0 && profile.tilt_step_deg == TILT_STEP_DEFAULT);
     CHECK(profile_set_name(&profile, longest, PROFILE_NAME_SIZE));
@@ -546,10 +614,13 @@ static void test_profiles(void)
 
     profile.mode = 9;
     profile.tilt_axis = 9;
+    profile.pointer_source = 9;
+    profile.button_tilt_deg = 0; /* as in profiles of older firmware */
     profile.tilt_step_deg = 200;
     profile.buttons.actions[0][0] = 200;
     profile_repair(&profile);
     CHECK(profile.mode == PROFILE_DEFAULT_MODE && profile.tilt_axis == TILT_AXIS_ALL);
+    CHECK(profile.pointer_source == POINTER_SOURCE_BOTH && profile.button_tilt_deg == BUTTON_TILT_DEFAULT);
     CHECK(profile.tilt_step_deg == TILT_STEP_DEFAULT && profile.buttons.actions[0][0] == ACTION_UP);
     CHECK(strcmp(profile.name, "Wario") == 0);
 
@@ -589,10 +660,11 @@ static void test_swap_is_announced(void)
 
 static void test_status(void)
 {
-    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 3, 75, 1, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0,
+    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 0x0b, 75, 0x21, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0,
                                                    62, 100, 12, 0xff};
     adapter_status_t a = {.mode = CONTROLLER_MODE_NUNCHUK, .gamepad_connected = true, .wii_connected = true,
-                          .battery_percent = 75, .player_leds = 1, .wii_disconnect_reason = 0x15,
+                          .battery_percent = 75, .player_leds = 1, .wii_pauses = 18,
+                          .pointer_source = POINTER_SOURCE_STICK, .wii_disconnect_reason = 0x15,
                           .uptime_s = 0x01020304, .wii_drops = 2, .gamepad_drops = 256, .free_heap_kb = 100,
                           .gamepad_rate_hz = 248, .wii_rate_hz = 100, .button_delay_us = 1234,
                           .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
@@ -602,6 +674,7 @@ static void test_status(void)
     CHECK(memcmp(packed, expected, sizeof(packed)) == 0);
     b.uptime_s++;
     b.wii_rate_hz++;
+    b.wii_pauses++;
     CHECK(!adapter_status_differs(&a, &b));
     b.syncing = true;
     CHECK(adapter_status_differs(&a, &b));
@@ -631,6 +704,7 @@ int main(void)
     test_smooth_tilt();
     test_single_tilt_axis();
     test_held_tilt_button();
+    test_tilt_buttons();
     test_pointing_tilt();
     test_shake_keeps_pointing();
     test_tremor_does_not_move_the_pointer();
@@ -639,6 +713,7 @@ int main(void)
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */
     test_wrist_twist(0.7f, 0.5f, false);  /* steering left and right */
     test_pointer();
+    test_pointer_source();
     test_leaning_back();
     test_slow_aim_and_bias();
     test_report_timing();

@@ -24,6 +24,8 @@ typedef struct {
     uint8_t tilt_step_deg; /**< 0..TILT_STEP_MAX */
     uint8_t tilt_axis;     /**< tilt_axis_t */
     button_map_t buttons;
+    uint8_t pointer_source; /**< pointer_source_t. New fields go at the end and must mean "as before" when 0. */
+    uint8_t button_tilt_deg; /**< 1..BUTTON_TILT_MAX */
 } profile_t;
 
 /** What the panel lists. An empty name is a free slot. */

@@ -21,14 +21,17 @@ typedef enum {
     STATUS_COMMAND_SELECT_PROFILE = 8, /**< Slot. */
     STATUS_COMMAND_DELETE_PROFILE = 9, /**< Slot; not 0. */
     STATUS_COMMAND_SET_COLOR = 10,     /**< Mode, red, green, blue. */
+    STATUS_COMMAND_SET_POINTER_SOURCE = 11, /**< pointer_source_t. Applies at once. */
+    STATUS_COMMAND_SET_RADIO_TIMING = 12, /**< The fields of radio_timing_t. Applies at once. */
+    STATUS_COMMAND_SET_BUTTON_TILT = 13, /**< Degrees of a fully pressed tilt button. */
 } status_command_t;
 
 /**
  * Reading the status characteristic returns the status, STATUS_BUTTON_MAP_VERSION,
  * and the active profile's buttons (modes x buttons), tilt step in degrees and
  * tilt_axis_t. Then come the active slot, the number of slots, their names
- * (PROFILE_NAME_SIZE each, empty = free) and a color per mode. New fields go at
- * the end. Notifications carry the status alone. A characteristic of its own
+ * (PROFILE_NAME_SIZE each, empty = free), a color per mode, pointer_source_t,
+ * the fields of radio_timing_t and the button tilt in degrees. New fields go at the end. Notifications carry the status alone. A characteristic of its own
  * would be hidden from phones that remember the old service.
  */
 #define STATUS_BUTTON_MAP_VERSION 1
@@ -51,6 +54,10 @@ typedef struct {
     /** One per mode. */
     const light_color_t *(*get_colors)(void);
     bool (*set_color)(uint8_t mode, light_color_t color);
+    bool (*set_pointer_source)(uint8_t source);
+    bool (*set_button_tilt)(uint8_t degrees);
+    radio_timing_t (*get_radio_timing)(void);
+    bool (*set_radio_timing)(radio_timing_t timing);
 } status_service_callbacks_t;
 
 /** Call once Bluetooth is up (after sm_init). */

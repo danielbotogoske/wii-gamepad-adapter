@@ -49,6 +49,9 @@
   select { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px;
            min-height: 44px; flex: 0 0 56%; min-width: 0; padding: 6px 10px; }
   select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .rows input[type="number"] { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line);
+                               border-radius: 8px; min-height: 44px; flex: 0 0 88px; min-width: 0; padding: 6px 10px; }
+  .rows input[type="number"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .rows input[type="color"] { flex: 0 0 72px; height: 44px; padding: 4px; background: var(--page);
                               border: 1px solid var(--line); border-radius: 8px; }
   .rows input[type="color"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -73,7 +76,7 @@
     <section id="profiles">
       <h2>Perfil do jogo</h2>
       <div class="rows"><label>Perfil ativo<select id="profile"></select></label></div>
-      <p class="note">O perfil guarda o modo, os botões e a inclinação. O que você mudar fica salvo no perfil ativo.</p>
+      <p class="note">O perfil guarda o modo, os botões, o ponteiro e a inclinação. O que você mudar fica salvo no perfil ativo.</p>
       <div class="actions">
         <button id="create-profile">Novo perfil</button>
         <button id="delete-profile">Apagar</button>
@@ -94,12 +97,19 @@
       <p class="note">Cada mudança vale na hora e fica salva na ESP. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
       <button id="reset-buttons">Restaurar os botões deste modo</button>
     </section>
+    <section id="pointer">
+      <h2>Ponteiro (mãozinha)</h2>
+      <div class="rows"><label>Mover com<select id="pointer-source"></select></label></div>
+      <p class="note">Vale no modo Nunchuk e fica salvo no perfil. Para trocar durante o jogo, escolha “Trocar giroscópio/analógico” em um botão acima.</p>
+    </section>
     <section id="motion">
       <h2>Inclinação</h2>
-      <div class="rows"><label>Tamanho do passo<select id="tilt-step"></select></label>
-        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label></div>
-      <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão.</p>
+      <div class="rows"><label>Passo, em graus<input type="number" id="tilt-step" min="0" step="1" inputmode="numeric"></label>
+        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label>
+        <label id="button-tilt-row">Ângulo máximo pelos botões, em graus<input type="number" id="button-tilt" min="1" max="90" step="1" inputmode="numeric"></label></div>
+      <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão; 0 inclina sem passos.</p>
       <p id="tilt-axis-note" class="note">Para travar um eixo só em alguns momentos, deixe em Todos e escolha “Segurar: só para os lados” em um botão acima.</p>
+      <p id="button-tilt-note" class="note">Para inclinar com L2 e R2, escolha “Inclinar para a esquerda” e “Inclinar para a direita” nos botões acima. Quanto mais fundo você aperta, mais inclina, de passo em passo, até o ângulo máximo. <span id="tilt-positions"></span> Em Eixos, “Nenhum, só botões” ignora o movimento do controle.</p>
     </section>
     <section>
       <h2>Conexões</h2>
@@ -117,7 +127,14 @@
         <div><dt>Pior atraso recente</dt><dd id="button-delay-max"></dd></div>
         <div><dt>Leituras do controle</dt><dd id="gamepad-rate"></dd></div>
         <div><dt>Envios ao Wii</dt><dd id="wii-rate"></dd></div>
+        <div id="pauses-row"><dt>Pausas nos envios</dt><dd id="pauses"></dd></div>
       </dl>
+      <div id="radio" class="rows" style="margin-top:12px">
+        <label>Enviar ao Wii<select id="wii-period"></select></label>
+        <label>Envios na fila<select id="wii-queue"></select></label>
+        <label>Ler o controle<select id="gamepad-period"></select></label>
+      </div>
+      <p id="radio-note" class="note">São metas: o rádio pode entregar menos, e os números acima mostram o que ele entregou. Cada pausa dura mais que um quadro do jogo e pode fazer a mãozinha piscar; a contagem recomeça a cada mudança. Mais envios na fila podem aumentar o ritmo, mas também o atraso. A leitura só muda no DualShock 4. Vale para todos os perfis.</p>
       <p class="note">Não inclui o atraso do Bluetooth, do jogo e da TV. Feche o painel para jogar: ele usa o mesmo rádio.</p>
     </section>
     <section>
@@ -151,7 +168,11 @@ const COMMAND_CREATE_PROFILE = 7;
 const COMMAND_SELECT_PROFILE = 8;
 const COMMAND_DELETE_PROFILE = 9;
 const COMMAND_SET_COLOR = 10;
-const TILT_STEPS = [0, 5, 10, 15, 20, 30]; // Degrees; 0 moves smoothly.
+const COMMAND_SET_POINTER_SOURCE = 11;
+const COMMAND_SET_RADIO_TIMING = 12;
+const COMMAND_SET_BUTTON_TILT = 13;
+const TILT_STEP_MAX = 45; // Degrees; 0 moves smoothly.
+const OLD_TILT_STEP_MAX = 30;
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
 const TIMING_OFFSET = 16; // Older firmware ends here.
@@ -167,14 +188,22 @@ const PAD_BUTTONS = ['Seta para cima', 'Seta para baixo', 'Seta para a esquerda'
   '□ Quadrado', '△ Triângulo', 'L1', 'R1', 'L2', 'R2', 'L3', 'R3', 'Share', 'Options'];
 const ACTIONS = ['Nada', 'Cima', 'Baixo', 'Esquerda', 'Direita', 'A', 'B', '1', '2', '+', '−', 'HOME', 'C', 'Z', 'X', 'Y',
   'L', 'R', 'ZL', 'ZR', 'Chacoalhar', 'Chacoalhar o Nunchuk', 'Centralizar o ponteiro',
-  'Segurar: só para os lados', 'Segurar: só frente e trás'];
-const TILT_AXES = ['Todos', 'Só para os lados', 'Só frente e trás']; // Same order as tilt_axis_t in main/input_map.h.
+  'Segurar: só para os lados', 'Segurar: só frente e trás', 'Trocar giroscópio/analógico', 'Inclinar para a esquerda',
+  'Inclinar para a direita'];
+const TILT_AXES = ['Todos', 'Só para os lados', 'Só frente e trás', 'Nenhum, só botões']; // Same order as tilt_axis_t in main/input_map.h.
+const TILT_AXIS_NONE = 3; // Only with firmware that knows the extra settings.
 const TILT_ACTIONS = [23, 24]; // Only with firmware that knows the tilt axis.
+const EXTRA_ACTIONS = [25, 26, 27]; // Only with firmware that knows the extra settings.
+const POINTER_SOURCES = ['Giroscópio e analógico', 'Só analógico direito', 'Só giroscópio']; // Same order as pointer_source_t.
+const MAX_POSITIONS_SHOWN = 10;
+const WII_PERIODS = [5, 6, 7, 8, 10]; // Milliseconds, as are the gamepad's.
+const WII_QUEUES = [1, 2, 3, 4, 6, 8];
+const GAMEPAD_PERIODS = [4, 5, 6, 8, 10];
 const COMMON_ACTIONS = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
 const MODE_ACTIONS = [
-  [...COMMON_ACTIONS, 7, 8, 20, 22, ...TILT_ACTIONS],
+  [...COMMON_ACTIONS, 7, 8, 20, 22, ...TILT_ACTIONS, 26, 27],
   [...COMMON_ACTIONS, 14, 15, 16, 17, 18, 19],
-  [...COMMON_ACTIONS, 7, 8, 12, 13, 20, 21, 22],
+  [...COMMON_ACTIONS, 7, 8, 12, 13, 20, 21, 22, 25],
 ];
 const MAP_OFFSET = 20; // One version byte, then modes x buttons.
 const MAP_VERSION = 1;
@@ -223,6 +252,7 @@ function renderButtons(mode) {
     if (select.dataset.mode !== String(mode)) {
       select.replaceChildren(...MODE_ACTIONS[mode]
         .filter((action) => tiltAxis !== null || !TILT_ACTIONS.includes(action))
+        .filter((action) => extras || !EXTRA_ACTIONS.includes(action))
         .map((action) => new Option(ACTIONS[action], action)));
       select.dataset.mode = mode;
     }
@@ -240,19 +270,43 @@ async function changeButton(button, action) {
 }
 
 const tiltStepName = (degrees) => (degrees ? `${degrees} graus` : 'Sem passos');
+let extras = null; // { pointerSource, radio: [Wii period, queue, gamepad period], buttonTilt }, or null on older firmware
 let tiltStep = null; // null on older firmware
 let tiltAxis = null; // likewise
-$('tilt-step').append(...TILT_STEPS.map((degrees) => new Option(tiltStepName(degrees), degrees)));
 $('tilt-axis').append(...TILT_AXES.map((name, axis) => new Option(name, axis)));
 
 function renderTiltStep() {
   $('motion').hidden = tiltStep === null;
+  $('tilt-step').max = extras ? TILT_STEP_MAX : OLD_TILT_STEP_MAX;
   $('tilt-step').value = tiltStep ?? '';
+  renderTiltPositions();
+}
+
+// The whole number in a field, or null after telling what it accepts.
+function readDegrees(id) {
+  const { value, min, max } = $(id);
+  const degrees = Number(value);
+  if (value !== '' && Number.isInteger(degrees) && degrees >= Number(min) && degrees <= Number(max)) return degrees;
+  say(`Use um número inteiro de ${min} a ${max}.`, true);
+  return null;
+}
+
+// Where the tilt buttons stop, e.g. "15, 30 e 45 graus".
+function renderTiltPositions() {
+  if (!extras) return;
+  const { buttonTilt } = extras;
+  const positions = [];
+  for (let angle = tiltStep; tiltStep && angle < buttonTilt; angle += tiltStep) positions.push(angle);
+  positions.push(buttonTilt);
+  const few = tiltStep && positions.length <= MAX_POSITIONS_SHOWN;
+  $('tilt-positions').textContent = few
+    ? `Agora: ${new Intl.ListFormat('pt-BR').format(positions.map(String))} graus.`
+    : `Agora: até ${buttonTilt} graus, ${tiltStep ? `de ${tiltStep} em ${tiltStep}` : 'sem passos'}.`;
 }
 
 async function changeTiltStep() {
-  const degrees = Number($('tilt-step').value);
-  if (await send([COMMAND_SET_TILT_STEP, degrees])) {
+  const degrees = readDegrees('tilt-step');
+  if (degrees !== null && await send([COMMAND_SET_TILT_STEP, degrees])) {
     tiltStep = degrees;
     say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
   }
@@ -304,6 +358,77 @@ function parseColors(view) {
     .map((part) => view.getUint8(offset + mode * 3 + part).toString(16).padStart(2, '0')).join('')}`);
 }
 
+let pauses = null; // { count, since } on this page, or null before the first status
+
+const rateName = (period) => `${Math.round(1000 / period)} por segundo`;
+const radioSelects = [['wii-period', WII_PERIODS, rateName], ['wii-queue', WII_QUEUES, String],
+  ['gamepad-period', GAMEPAD_PERIODS, rateName]].map(([id, values, nameOf]) => {
+  $(id).append(...values.map((value) => new Option(nameOf(value), value)));
+  $(id).addEventListener('change', changeRadio);
+  return $(id);
+});
+$('pointer-source').append(...POINTER_SOURCES.map((name, source) => new Option(name, source)));
+
+function parseExtras(view) {
+  if (!profiles) return null;
+  const offset = PROFILES_OFFSET + 2 + profiles.names.length * PROFILE_NAME_SIZE + MODES.length * 3;
+  if (view.byteLength < offset + 5) return null;
+  const [pointerSource, wiiPeriod, wiiQueue, gamepadPeriod, buttonTilt] =
+    [0, 1, 2, 3, 4].map((index) => view.getUint8(offset + index));
+  return { pointerSource, radio: [wiiPeriod, wiiQueue, gamepadPeriod], buttonTilt };
+}
+
+function renderPointer(mode) {
+  $('pointer').hidden = !extras || mode !== 2;
+  $('pointer-source').value = extras?.pointerSource ?? '';
+}
+
+function renderExtras() {
+  ['radio', 'radio-note', 'pauses-row', 'button-tilt-row', 'button-tilt-note'].forEach((id) => { $(id).hidden = !extras; });
+  $('tilt-axis').options[TILT_AXIS_NONE].hidden = !extras;
+  if (!extras) return;
+  $('button-tilt').value = extras.buttonTilt;
+  renderTiltPositions();
+  radioSelects.forEach((select, index) => { select.value = extras.radio[index]; });
+}
+
+async function changePointerSource() {
+  const source = Number($('pointer-source').value);
+  if (await send([COMMAND_SET_POINTER_SOURCE, source])) {
+    extras.pointerSource = source;
+    say(`Ponteiro: ${POINTER_SOURCES[source].toLowerCase()}.`);
+  }
+  renderPointer(last?.mode);
+}
+
+async function changeButtonTilt() {
+  const degrees = readDegrees('button-tilt');
+  if (degrees !== null && await send([COMMAND_SET_BUTTON_TILT, degrees])) {
+    extras.buttonTilt = degrees;
+    say(`Os botões agora inclinam até ${degrees} graus.`);
+  }
+  renderExtras();
+}
+
+async function changeRadio() {
+  const radio = radioSelects.map((select) => Number(select.value));
+  if (await send([COMMAND_SET_RADIO_TIMING, ...radio])) {
+    extras.radio = radio;
+    pauses = null;
+    say('Frequências salvas. Espere uns 10 segundos e compare os números.');
+  }
+  renderExtras();
+}
+
+// The ESP counts modulo 16; this page adds up.
+function countPauses(status) {
+  const now = Date.now();
+  if (!pauses || status.uptime < (last?.uptime ?? 0)) pauses = { count: 0, since: now, seen: status.pauses };
+  pauses.count += (status.pauses - pauses.seen + 16) % 16;
+  pauses.seen = status.pauses;
+  setValue('pauses', `${pauses.count} em ${formatUptime(Math.round((now - pauses.since) / 1000))}`);
+}
+
 function renderProfiles() {
   $('profiles').hidden = !profiles;
   if (!profiles) return;
@@ -324,11 +449,14 @@ function readSettings(view) {
   tiltAxis = view.byteLength > TILT_AXIS_OFFSET ? view.getUint8(TILT_AXIS_OFFSET) : null;
   profiles = parseProfiles(view);
   colors = parseColors(view);
+  extras = parseExtras(view);
   buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
   renderTiltStep();
   renderTiltAxis();
   renderProfiles();
   renderColors();
+  renderExtras();
+  renderPointer(view.getUint8(1));
 }
 
 // Sends a command that changes many settings at once, then shows what the ESP has now.
@@ -415,7 +543,9 @@ function parseStatus(view) {
     wii: (flags & 2) !== 0,
     syncing: (flags & 4) !== 0,
     battery: view.getUint8(3),
-    leds: view.getUint8(4),
+    pointerSource: (flags >> 3) & 3,
+    leds: view.getUint8(4) & 0x0f,
+    pauses: view.getUint8(4) >> 4,
     reason: view.getUint8(5),
     uptime: view.getUint32(6, true),
     wiiDrops: view.getUint16(10, true),
@@ -487,6 +617,11 @@ function render(status) {
   setValue('gamepad-drops', String(status.gamepadDrops));
   setValue('heap', `${status.heapKb} KB`);
   renderTiming(status.timing);
+  if (extras) {
+    extras.pointerSource = status.pointerSource; // A button may have switched it.
+    countPauses(status);
+  }
+  renderPointer(status.mode);
   if (status.mode !== last?.mode) renderButtons(status.mode);
   if (status.syncing) say('Aperte o botão SYNC vermelho do Wii agora.');
   else if (last?.syncing) say('Conectado à ESP.');
@@ -527,6 +662,8 @@ function onDisconnected() {
   buttonMap = null;
   profiles = null;
   colors = null;
+  extras = null;
+  pauses = null;
   showConnected(false);
   say('Desconectado da ESP. O controle e o Wii continuam funcionando.');
 }
@@ -565,6 +702,8 @@ $('connect').addEventListener('click', () => (device?.gatt.connected ? device.ga
 $('tilt-step').addEventListener('change', changeTiltStep);
 $('tilt-axis').addEventListener('change', changeTiltAxis);
 $('profile').addEventListener('change', selectProfile);
+$('pointer-source').addEventListener('change', changePointerSource);
+$('button-tilt').addEventListener('change', changeButtonTilt);
 $('create-profile').addEventListener('click', createProfile);
 $('delete-profile').addEventListener('click', deleteProfile);
 $('reset-buttons').addEventListener('click', resetButtons);

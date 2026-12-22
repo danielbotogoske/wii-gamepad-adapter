@@ -43,7 +43,8 @@ static adapter_status_t s_sent;
 static int64_t s_sent_ms;
 
 #define COLORS_SIZE (CONTROLLER_MODE_COUNT * sizeof(light_color_t))
-#define SETTINGS_SIZE (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE)
+#define SETTINGS_SIZE \
+    (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE + 1 + sizeof(radio_timing_t) + 1)
 
 static void pack_settings(uint8_t out[SETTINGS_SIZE])
 {
@@ -59,6 +60,12 @@ static void pack_settings(uint8_t out[SETTINGS_SIZE])
     memcpy(out, profiles->names, sizeof(profiles->names));
     out += sizeof(profiles->names);
     memcpy(out, s_callbacks.get_colors(), COLORS_SIZE);
+    out += COLORS_SIZE;
+    *out++ = profile->pointer_source;
+    const radio_timing_t timing = s_callbacks.get_radio_timing();
+    memcpy(out, &timing, sizeof(timing));
+    out += sizeof(timing);
+    *out = profile->button_tilt_deg;
 }
 
 static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t offset, uint8_t *buffer, uint16_t size)
@@ -127,6 +134,12 @@ static bool command_is_done(const uint8_t *data, uint16_t size)
         return count == 1 && s_callbacks.delete_profile(args[0]);
     case STATUS_COMMAND_SET_COLOR:
         return count == 4 && s_callbacks.set_color(args[0], (light_color_t){args[1], args[2], args[3]});
+    case STATUS_COMMAND_SET_POINTER_SOURCE:
+        return count == 1 && s_callbacks.set_pointer_source(args[0]);
+    case STATUS_COMMAND_SET_RADIO_TIMING:
+        return count == 3 && s_callbacks.set_radio_timing((radio_timing_t){args[0], args[1], args[2]});
+    case STATUS_COMMAND_SET_BUTTON_TILT:
+        return count == 1 && s_callbacks.set_button_tilt(args[0]);
     default:
         return false;
     }

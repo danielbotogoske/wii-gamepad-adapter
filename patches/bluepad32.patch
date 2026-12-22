@@ -70,25 +70,50 @@ index aba5941..9720cd8 100644
      uint8_t status = sdp_client_query_uuid16(&uni_handle_sdp_pid_query_result, d->conn.btaddr,
                                               BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION);
      if (status != 0) {
+diff --git a/src/components/bluepad32/include/parser/uni_hid_parser_ds4.h b/src/components/bluepad32/include/parser/uni_hid_parser_ds4.h
+index 148ff25..0fedd4f 100644
+--- a/src/components/bluepad32/include/parser/uni_hid_parser_ds4.h
++++ b/src/components/bluepad32/include/parser/uni_hid_parser_ds4.h
+@@ -24,6 +24,8 @@ void uni_hid_parser_ds4_play_dual_rumble(struct uni_hid_device_s* d,
+                                          uint16_t duration_ms,
+                                          uint8_t weak_magnitude,
+                                          uint8_t strong_magnitude);
++// Goes out with the next output report, e.g. a light bar color.
++void uni_hid_parser_ds4_set_report_interval(uint8_t interval_ms);
+ void uni_hid_parser_ds4_device_dump(struct uni_hid_device_s* d);
+ 
+ #ifdef __cplusplus
 diff --git a/src/components/bluepad32/parser/uni_hid_parser_ds4.c b/src/components/bluepad32/parser/uni_hid_parser_ds4.c
-index 0672490..4b3b470 100644
+index 0672490..cfb708f 100644
 --- a/src/components/bluepad32/parser/uni_hid_parser_ds4.c
 +++ b/src/components/bluepad32/parser/uni_hid_parser_ds4.c
-@@ -25,6 +25,8 @@
+@@ -25,6 +25,9 @@
  #define DS4_FEATURE_REPORT_FIRMWARE_VERSION 0xa3
  #define DS4_FEATURE_REPORT_FIRMWARE_VERSION_SIZE 49
  #define DS4_FEATURE_REPORT_CALIBRATION 0x02
 +// As often as a Wii Remote reports. The default of 4 only takes radio time from the console link.
 +#define DS4_REPORT_INTERVAL_MS 5
++static uint8_t ds4_report_interval_ms = DS4_REPORT_INTERVAL_MS;
  #define DS4_FEATURE_REPORT_CALIBRATION_SIZE 37
  #define DS4_STATUS_BATTERY_CAPACITY GENMASK(3, 0)
  
-@@ -568,7 +570,7 @@ static ds4_instance_t* get_ds4_instance(uni_hid_device_t* d) {
+@@ -539,6 +542,10 @@ void uni_hid_parser_ds4_set_lightbar_color(uni_hid_device_t* d, uint8_t r, uint8
+     ds4_send_output_report(d, &out);
+ }
+ 
++void uni_hid_parser_ds4_set_report_interval(uint8_t interval_ms) {
++    ds4_report_interval_ms = interval_ms & 0x3f;
++}
++
+ void uni_hid_parser_ds4_play_dual_rumble(struct uni_hid_device_s* d,
+                                          uint16_t start_delay_ms,
+                                          uint16_t duration_ms,
+@@ -568,7 +575,7 @@ static ds4_instance_t* get_ds4_instance(uni_hid_device_t* d) {
  static void ds4_send_output_report(uni_hid_device_t* d, ds4_output_report_t* out) {
      out->transaction_type = (HID_MESSAGE_TYPE_DATA << 4) | HID_REPORT_TYPE_OUTPUT;
      out->report_id = 0x11;  // taken from HID descriptor
 -    out->unk0[0] = 0xc4;    // HID alone + poll interval
-+    out->unk0[0] = 0xc0 | DS4_REPORT_INTERVAL_MS;  // HID alone + poll interval
++    out->unk0[0] = 0xc0 | ds4_report_interval_ms;  // HID alone + poll interval
      out->crc32 = ~uni_crc32_le(0xffffffff, (uint8_t*)out, sizeof(*out) - 4);
  
      uni_hid_device_send_intr_report(d, (uint8_t*)out, sizeof(*out));
