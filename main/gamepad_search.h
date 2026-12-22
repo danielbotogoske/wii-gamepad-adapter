@@ -30,6 +30,27 @@ typedef struct {
     int64_t connecting_until_ms;
 } gamepad_search_t;
 
+/* Some gamepads nearby are found again and again but never finish connecting,
+ * and each attempt keeps the adapter from its own gamepad for 20 seconds. */
+#define FAILING_GAMEPADS 4
+#define FAILING_ATTEMPTS 2
+#define FAILING_IGNORE_MS (5 * 60 * 1000)
+
+typedef struct {
+    uint8_t address[6];
+    uint8_t attempts; /**< 0 = free entry. */
+    int64_t last_attempt_ms;
+} failing_gamepad_t;
+
+typedef struct {
+    failing_gamepad_t entries[FAILING_GAMEPADS];
+} failing_gamepads_t;
+
+/** Call when a gamepad that is not connecting yet was found. False: leave it alone for now. */
+bool failing_gamepads_may_try(failing_gamepads_t *list, const uint8_t address[6], int64_t now_ms);
+/** It connected after all. */
+void failing_gamepads_forget(failing_gamepads_t *list, const uint8_t address[6]);
+
 /** Call often. Returns whether an inquiry should be running now. */
 bool gamepad_search_update(gamepad_search_t *search, const gamepad_search_input_t *input, int64_t now_ms);
 
