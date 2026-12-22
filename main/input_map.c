@@ -24,9 +24,8 @@
 #define PUSH_THRESHOLD_G 0.5f
 #define SHAKE_WINDOW_S 0.3f
 #define SHAKE_HOLD_S 0.3f
-/* Sideways tilt: size of a step, and how far past its edge the hand must go. */
-#define TILT_STEP 0.0873f   /* 5 degrees */
-#define TILT_MARGIN 0.0349f /* 2 degrees */
+/* How far past the edge of a tilt step the hand must go, as a part of the step. */
+#define TILT_MARGIN 0.3f
 #define GRAVITY_SMOOTHING_S 0.4f
 #define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
 #define GRAVITY_TOLERANCE_G 0.3f
@@ -244,20 +243,26 @@ static void detect_shake(motion_t *motion, pad_vector_t turn, pad_vector_t push,
     motion->shake_left_s = reversed ? SHAKE_HOLD_S : fmaxf(motion->shake_left_s - dt_s, 0.0f);
 }
 
-static float hold_step(float held, float angle)
+static float hold_step(float held, float angle, float step)
 {
+    if (step <= 0.0f) {
+        return angle;
+    }
     const float off = remainderf(angle - held, 2.0f * (float)M_PI);
-    return fabsf(off) <= TILT_STEP / 2.0f + TILT_MARGIN ? held : roundf(angle / TILT_STEP) * TILT_STEP;
+    /* The step may have been changed since. */
+    const float held_step = roundf(held / step) * step;
+    return fabsf(off) <= step * (0.5f + TILT_MARGIN) ? held_step : roundf(angle / step) * step;
 }
 
-static void update_steps(motion_t *motion)
+static void update_steps(motion_t *motion, uint8_t step_deg)
 {
     const pad_vector_t g = motion->gravity;
+    const float step = (float)step_deg * (float)M_PI / 180.0f;
     const float upright = hypotf(g.y, g.z);
-    motion->roll_step = hold_step(motion->roll_step, atan2f(g.x, upright));
+    motion->roll_step = hold_step(motion->roll_step, atan2f(g.x, upright), step);
     /* Standing on its side, the gamepad has no pitch. */
     if (upright > 0.2f) {
-        motion->pitch_step = hold_step(motion->pitch_step, atan2f(g.z, g.y));
+        motion->pitch_step = hold_step(motion->pitch_step, atan2f(g.z, g.y), step);
     }
 }
 
@@ -293,7 +298,7 @@ static void learn_bias(motion_t *motion, pad_vector_t raw_turn, float dt_s)
     }
 }
 
-bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s)
+bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_deg, float dt_s)
 {
     const pad_vector_t accel = accel_in_g(gp);
     const float size = length(accel);
@@ -329,7 +334,7 @@ bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s)
     if (blended_size > 0.1f) {
         motion->gravity = scale(blended, 1.0f / blended_size);
     }
-    update_steps(motion);
+    update_steps(motion, tilt_step_deg);
     detect_shake(motion, turn, add(accel, scale(motion->gravity, -1.0f)), dt_s);
     return true;
 }

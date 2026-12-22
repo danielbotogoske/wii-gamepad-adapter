@@ -76,8 +76,12 @@ bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode);
 
 void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
 
+/** Sideways, the tilt moves in steps of this many degrees; 0 = smoothly. */
+#define TILT_STEP_DEFAULT 10
+#define TILT_STEP_MAX 30
+
 /** Follows the gamepad's tilt with gyroscope and accelerometer. False when it has no sensors. */
-bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s);
+bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_deg, float dt_s);
 /** To-and-fro movement seen just now, wrist twists included. */
 bool motion_is_shaking(const motion_t *motion);
 /** Which way is up. Sideways it moves in firm steps, so a trembling hand does not flicker. */

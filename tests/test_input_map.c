@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "adapter_status.h"
@@ -20,6 +21,7 @@ static int g_fails;
 static const float G = UNI_STANDARD_GRAVITY;
 
 static button_map_t k_map;
+static uint8_t s_step_deg = 5;
 
 static int pressed_count(const wii_input_t *in)
 {
@@ -91,7 +93,7 @@ static void test_shortcut(void)
 
 static wii_accel_t sense(controller_mode_t mode, motion_t *motion, const uni_gamepad_t *gp)
 {
-    return motion_update(motion, gp, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode))) : (wii_accel_t){0, 0, 1};
+    return motion_update(motion, gp, s_step_deg, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode))) : (wii_accel_t){0, 0, 1};
 }
 
 static void test_accel(void)
@@ -145,8 +147,9 @@ static void test_hand_tremor_is_quiet(void)
 }
 
 /* Trembling by 1.5 degrees around any angle, step edges included: at most one change. */
-static void test_tilt_does_not_flicker(void)
+static void test_tilt_does_not_flicker(uint8_t step_deg, float tremor_deg)
 {
+    s_step_deg = step_deg;
     const float degree = (float)M_PI / 180.0f;
     for (float center = -60.0f; center <= 60.0f; center += 0.5f) {
         motion_t m = {0};
@@ -155,22 +158,24 @@ static void test_tilt_does_not_flicker(void)
         for (int i = 0; i < 600; i++) {
             const float turn = 2.0f * (float)M_PI * 6.0f;
             const float t = (float)i * 0.005f;
-            const float roll = (center + 1.5f * sinf(turn * t)) * degree;
+            const float roll = (center + tremor_deg * sinf(turn * t)) * degree;
             uni_gamepad_t gp = {.accel = {-G * sinf(roll), G * cosf(roll), 0},
-                                .gyro = {0, 0, -1.5f * degree * turn * cosf(turn * t)}};
+                                .gyro = {0, 0, -tremor_deg * degree * turn * cosf(turn * t)}};
             const int16_t y = accel_to_raw(sense(CONTROLLER_MODE_REMOTE, &m, &gp)).y;
             changes += i > 0 && y != before;
             before = y;
         }
         CHECK(changes <= 1);
         const float shown = asinf(((float)before - 512.0f) / 106.0f) / degree;
-        CHECK(fabsf(shown + center) < 5.5f);
+        CHECK(fabsf(shown + center) < 0.8f * (float)step_deg + tremor_deg + 0.7f);
     }
+    s_step_deg = 5;
 }
 
 /* Slowly tilting from side to side walks through every step, each one distinct. */
-static void test_tilt_steps(void)
+static void test_tilt_steps(uint8_t step_deg, int expected)
 {
+    s_step_deg = step_deg;
     motion_t m = {0};
     int steps = 0;
     int16_t before = -1;
@@ -182,7 +187,22 @@ static void test_tilt_steps(void)
         steps += y != before;
         before = y;
     }
-    CHECK(steps >= 23 && steps <= 26);
+    CHECK(abs(steps - expected) <= 1);
+    s_step_deg = 5;
+}
+
+/* From the panel, mid-game: the next sample is on the new grid. 0 is smooth. */
+static void test_changing_the_step(void)
+{
+    const float degree = (float)M_PI / 180.0f;
+    uni_gamepad_t gp = {.accel = {-G * sinf(17.0f * degree), G * cosf(17.0f * degree), 0}};
+    motion_t m = {0};
+    motion_update(&m, &gp, 5, 0.005f);
+    CHECK(NEAR(m.roll_step / degree, -15.0f));
+    motion_update(&m, &gp, 20, 0.005f);
+    CHECK(NEAR(m.roll_step / degree, -20.0f));
+    motion_update(&m, &gp, 0, 0.005f);
+    CHECK(NEAR(m.roll_step / degree, -17.0f));
 }
 
 /* Peak distance from 1 g, and what is left of the tilt afterwards. */
@@ -220,7 +240,7 @@ static void test_wrist_twist(float hz, float swing_rad, bool expect_shake)
         const float t = (float)i * 0.005f;
         const float roll = swing_rad * sinf(turn * t);
         uni_gamepad_t gp = {.accel = {G * sinf(roll), G * cosf(roll), 0}, .gyro = {0, 0, swing_rad * turn * cosf(turn * t)}};
-        CHECK(motion_update(&m, &gp, 0.005f));
+        CHECK(motion_update(&m, &gp, s_step_deg, 0.005f));
         shaken |= motion_is_shaking(&m);
         worst_tilt = fmaxf(worst_tilt, fabsf(m.gravity.x - sinf(roll)));
         if (i > 100) {
@@ -232,7 +252,7 @@ static void test_wrist_twist(float hz, float swing_rad, bool expect_shake)
     /* Holding still ends it. */
     uni_gamepad_t still = {.accel = {0, G, 0}};
     for (int i = 0; i < 80; i++) {
-        motion_update(&m, &still, 0.005f);
+        motion_update(&m, &still, s_step_deg, 0.005f);
     }
     CHECK(!motion_is_shaking(&m));
 }
@@ -298,12 +318,12 @@ static void test_slow_aim_and_bias(void)
     motion_t m = {0};
     uni_gamepad_t rest = {.accel = {0, G, 0}, .gyro = {0.03f, -0.05f, 0.01f}};
     for (int i = 0; i < 1000; i++) {
-        motion_update(&m, &rest, 0.004f);
+        motion_update(&m, &rest, s_step_deg, 0.004f);
     }
     CHECK(fabsf(m.turn.x) < 0.001f && fabsf(m.turn.y) < 0.001f);
     pointer_reset(&p);
     for (int i = 0; i < 2500; i++) {
-        motion_update(&m, &rest, 0.004f);
+        motion_update(&m, &rest, s_step_deg, 0.004f);
         pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &none, &m, 0.004f);
     }
     CHECK(fabsf(p.x) < 0.005f && fabsf(p.y) < 0.005f);
@@ -427,8 +447,13 @@ int main(void)
     test_tilt(true, 0.2f, 0.05f);
     test_tilt(false, 1.0f, 0.15f);
     test_hand_tremor_is_quiet();
-    test_tilt_does_not_flicker();
-    test_tilt_steps();
+    test_tilt_does_not_flicker(5, 1.4f);
+    test_tilt_does_not_flicker(10, 2.8f);
+    test_tilt_does_not_flicker(20, 5.5f);
+    test_tilt_steps(5, 24);
+    test_tilt_steps(10, 12);
+    test_tilt_steps(20, 6);
+    test_changing_the_step();
     test_light_shakes();
     test_wrist_twist(3.0f, 0.35f, true);  /* the shake that games missed */
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */

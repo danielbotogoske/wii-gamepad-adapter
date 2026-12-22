@@ -72,13 +72,14 @@
 #define MODE_COMBO_HOLD_MS 1000
 /* The extension stays unplugged this long, so the console notices the swap. */
 #define EXTENSION_SWAP_MS 500
-#define SAVE_MAP_DELAY_MS 1500
+#define SAVE_SETTINGS_DELAY_MS 1500
 #define MODE_PULSE_ON_MS 150
 #define MODE_PULSE_PERIOD_MS 400
 #define IR_DOT_SIZE 3
 #define NVS_NAMESPACE "wii_adapter"
 #define NVS_KEY_MODE "mode"
 #define NVS_KEY_BUTTON_MAP "buttons"
+#define NVS_KEY_TILT_STEP "tilt_step"
 /* Button presses retry a failed page at most this often. */
 #define RECONNECT_RETRY_MS 1000
 /* After the Wii dropped us (a game or homebrew app starting resets every
@@ -126,8 +127,9 @@ static int s_mode_pulses_left;
 static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
 static button_map_t s_button_map;
-/* When to store an edited map; -1 = nothing to store. */
-static int64_t s_save_map_at_ms = -1;
+static uint8_t s_tilt_step_deg = TILT_STEP_DEFAULT;
+/* When to store what the panel changed; -1 = nothing to store. */
+static int64_t s_save_settings_at_ms = -1;
 static wii_input_t s_input; /* Last input sent. */
 static motion_t s_motion;
 static int64_t s_motion_us;
@@ -408,7 +410,7 @@ static void update_motion(const uni_gamepad_t *gp)
         dt_s = 0.1f;
     }
     wii_accel_t accel = {0.0f, 0.0f, 1.0f};
-    if (motion_update(&s_motion, gp, dt_s)) {
+    if (motion_update(&s_motion, gp, s_tilt_step_deg, dt_s)) {
         /* A shake becomes one clean, full gesture, added in send_accel(). */
         const pad_vector_t tilt = motion_tilt(&s_motion, s_mode);
         accel = map_accel(s_mode, motion_is_shaking(&s_motion) ? tilt : motion_accel(&s_motion, gp, tilt));
@@ -458,7 +460,7 @@ static void save_mode(controller_mode_t mode)
     }
 }
 
-static void load_button_map(void)
+static void load_settings(void)
 {
     button_map_t stored;
     size_t size = sizeof(stored);
@@ -471,22 +473,29 @@ static void load_button_map(void)
         s_button_map = stored;
         button_map_repair(&s_button_map);
     }
+    uint8_t step;
+    if (nvs_get_u8(nvs, NVS_KEY_TILT_STEP, &step) == ESP_OK && step <= TILT_STEP_MAX) {
+        s_tilt_step_deg = step;
+    }
     nvs_close(nvs);
 }
 
-static void save_button_map(void)
+static void save_settings(void)
 {
     nvs_handle_t nvs;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
         err = nvs_set_blob(nvs, NVS_KEY_BUTTON_MAP, &s_button_map, sizeof(s_button_map));
         if (err == ESP_OK) {
+            err = nvs_set_u8(nvs, NVS_KEY_TILT_STEP, s_tilt_step_deg);
+        }
+        if (err == ESP_OK) {
             err = nvs_commit(nvs);
         }
         nvs_close(nvs);
     }
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Could not save the button map: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "Could not save the settings: %s", esp_err_to_name(err));
     }
 }
 
@@ -614,7 +623,7 @@ static bool panel_set_button(uint8_t mode, uint8_t button, uint8_t action)
         return false;
     }
     /* The next gamepad report already uses it; storing can wait for a pause. */
-    s_save_map_at_ms = now_ms() + SAVE_MAP_DELAY_MS;
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
     return true;
 }
 
@@ -624,8 +633,23 @@ static bool panel_reset_buttons(uint8_t mode)
         return false;
     }
     button_map_reset(&s_button_map, (controller_mode_t)mode);
-    s_save_map_at_ms = now_ms() + SAVE_MAP_DELAY_MS;
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
     return true;
+}
+
+static bool panel_set_tilt_step(uint8_t degrees)
+{
+    if (degrees > TILT_STEP_MAX) {
+        return false;
+    }
+    s_tilt_step_deg = degrees;
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    return true;
+}
+
+static uint8_t panel_get_tilt_step(void)
+{
+    return s_tilt_step_deg;
 }
 
 static const button_map_t *panel_get_button_map(void)
@@ -640,6 +664,8 @@ static const status_service_callbacks_t s_panel_callbacks = {
     .get_button_map = panel_get_button_map,
     .set_button = panel_set_button,
     .reset_buttons = panel_reset_buttons,
+    .get_tilt_step = panel_get_tilt_step,
+    .set_tilt_step = panel_set_tilt_step,
 };
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */
@@ -873,9 +899,9 @@ static void tick(btstack_timer_source_t *ts)
     }
 
     tick_modes(now);
-    if (s_save_map_at_ms >= 0 && now >= s_save_map_at_ms) {
-        s_save_map_at_ms = -1;
-        save_button_map();
+    if (s_save_settings_at_ms >= 0 && now >= s_save_settings_at_ms) {
+        s_save_settings_at_ms = -1;
+        save_settings();
     }
 #if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
     measure_timing(now);
@@ -917,7 +943,7 @@ int app_main(void)
      *    Non-console traffic on the HID PSMs goes to Bluepad32. */
     wiimote_btstack_set_fallback_handler(uni_bt_packet_handler);
     s_mode = load_mode();
-    load_button_map();
+    load_settings();
     ESP_LOGI(TAG, "Mode: %s", controller_mode_name(s_mode));
     const wiimote_config_t wm_cfg = {
         .extension = controller_mode_extension(s_mode),

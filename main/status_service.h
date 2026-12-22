@@ -14,11 +14,12 @@ typedef enum {
     STATUS_COMMAND_SYNC = 2,     /**< Open the Wii sync window. */
     STATUS_COMMAND_SET_BUTTON = 3, /**< Mode, pad_button_t, wii_action_t. Applies at once. */
     STATUS_COMMAND_RESET_BUTTONS = 4, /**< Mode: back to its default buttons. */
+    STATUS_COMMAND_SET_TILT_STEP = 5, /**< Degrees, 0 = smooth. Applies at once. */
 } status_command_t;
 
 /**
- * Reading the status characteristic returns the status, this byte, and the
- * button map (modes x buttons). Notifications carry the status alone. A
+ * Reading the status characteristic returns the status, this byte, the
+ * button map (modes x buttons), and the tilt step in degrees. Notifications carry the status alone. A
  * characteristic of its own would be hidden from phones that remember the old
  * service.
  */
@@ -33,6 +34,8 @@ typedef struct {
     /** These return false when an argument does not exist. */
     bool (*set_button)(uint8_t mode, uint8_t button, uint8_t action);
     bool (*reset_buttons)(uint8_t mode);
+    uint8_t (*get_tilt_step)(void);
+    bool (*set_tilt_step)(uint8_t degrees);
 } status_service_callbacks_t;
 
 /** Call once Bluetooth is up (after sm_init). */
