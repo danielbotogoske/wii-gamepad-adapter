@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Gamepad -> Wii input mapping, one table per controller mode. Pure functions
+ * and plain state: no Bluetooth, no ESP-IDF, so tests/ runs them on a PC.
+ */
+#ifndef INPUT_MAP_H
+#define INPUT_MAP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "controller/uni_gamepad.h"
+#include "wiimote_ids.h"
+
+/** What the Wii sees. The values are stored in NVS: do not renumber. */
+typedef enum {
+    CONTROLLER_MODE_REMOTE = 0, /**< Wii Remote alone, held sideways. */
+    CONTROLLER_MODE_CLASSIC,    /**< Wii Remote + Classic Controller. */
+    CONTROLLER_MODE_NUNCHUK,    /**< Wii Remote + Nunchuk. */
+    CONTROLLER_MODE_COUNT
+} controller_mode_t;
+
+typedef struct {
+    bool buttons[WIIMOTE_BUTTON_COUNT];
+    float axes[WIIMOTE_AXIS_COUNT];
+} wii_input_t;
+
+/** Wii Remote axes: +x left, +y towards the player, +z up. In g. */
+typedef struct {
+    float x, y, z;
+} wii_accel_t;
+
+/** 10-bit raw accelerometer sample. */
+typedef struct {
+    int16_t x, y, z;
+} wii_accel_raw_t;
+
+typedef struct {
+    int x, y;
+    bool visible;
+} ir_dot_t;
+
+/** Pointer position on the screen (-1..1, +x right, +y up) and remote roll. */
+typedef struct {
+    float x, y;
+    float roll;
+} pointer_t;
+
+wiimote_extension_t controller_mode_extension(controller_mode_t mode);
+const char *controller_mode_name(controller_mode_t mode);
+
+/** Share/Select + D-pad: left = remote, up = classic, right = nunchuk. */
+bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode);
+
+void map_inputs(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
+
+/** The gamepad's own accelerometer; the idle pose when it has none. */
+wii_accel_t map_accel(controller_mode_t mode, const uni_gamepad_t *gp);
+/** A shake gesture for a button: what to add to the accelerometer at time t. */
+float shake_offset_g(int64_t now_ms);
+wii_accel_raw_t accel_to_raw(wii_accel_t accel);
+
+void pointer_reset(pointer_t *pointer);
+/** Right stick, plus the gyroscope in Nunchuk mode. */
+void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t accel,
+                    float dt_s);
+/** The two ends of the sensor bar as the remote's camera sees them. */
+void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2]);
+
+#endif

@@ -1,0 +1,18 @@
+CC ?= gcc
+CFLAGS ?= -std=gnu11 -Wall -Wextra -Werror -g
+WIIMOTE := ../external/wiimote-anything
+INCLUDES := -I../main -I$(WIIMOTE)/include -I$(WIIMOTE)/src \
+	-I../external/bluepad32/src/components/bluepad32/include
+SRCS := test_input_map.c ../main/input_map.c \
+	$(WIIMOTE)/src/wiimote_crypto.c $(WIIMOTE)/src/wiimote_ext.c $(WIIMOTE)/src/wiimote_proto.c
+
+.PHONY: test clean
+
+test: test_input_map
+	./test_input_map
+
+test_input_map: $(SRCS) ../main/input_map.h
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(SRCS) -lm
+
+clean:
+	rm -f test_input_map

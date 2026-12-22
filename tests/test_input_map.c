@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: MIT */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "input_map.h"
+#include "wiimote_proto.h"
+
+static int g_fails;
+#define CHECK(c)                                          \
+    do {                                                  \
+        if (!(c)) {                                       \
+            printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); \
+            g_fails++;                                    \
+        }                                                 \
+    } while (0)
+#define NEAR(a, b) (fabsf((a) - (b)) < 0.01f)
+
+static const float G = UNI_STANDARD_GRAVITY;
+
+static int pressed_count(const wii_input_t *in)
+{
+    int n = 0;
+    for (int i = 0; i < WIIMOTE_BUTTON_COUNT; i++) {
+        n += in->buttons[i];
+    }
+    return n;
+}
+
+static void test_classic_does_not_mirror(void)
+{
+    uni_gamepad_t gp = {.dpad = DPAD_UP, .buttons = BUTTON_A, .misc_buttons = MISC_BUTTON_START};
+    wii_input_t in;
+    map_inputs(CONTROLLER_MODE_CLASSIC, &gp, &in);
+    CHECK(in.buttons[WIIMOTE_BUTTON_CLASSIC_UP] && in.buttons[WIIMOTE_BUTTON_CLASSIC_B] &&
+          in.buttons[WIIMOTE_BUTTON_CLASSIC_PLUS]);
+    CHECK(pressed_count(&in) == 3);
+}
+
+static void test_sideways_dpad(void)
+{
+    const struct {
+        uint8_t dpad;
+        int x, y;
+        wiimote_button_t expected;
+    } cases[] = {
+        {DPAD_UP, 0, -511, WIIMOTE_BUTTON_RIGHT},
+        {DPAD_DOWN, 0, 511, WIIMOTE_BUTTON_LEFT},
+        {DPAD_LEFT, -511, 0, WIIMOTE_BUTTON_UP},
+        {DPAD_RIGHT, 511, 0, WIIMOTE_BUTTON_DOWN},
+    };
+    for (size_t i = 0; i < 4; i++) {
+        wii_input_t in;
+        uni_gamepad_t dpad = {.dpad = cases[i].dpad};
+        uni_gamepad_t stick = {.axis_x = cases[i].x, .axis_y = cases[i].y};
+        map_inputs(CONTROLLER_MODE_REMOTE, &dpad, &in);
+        CHECK(in.buttons[cases[i].expected] && pressed_count(&in) == 1);
+        map_inputs(CONTROLLER_MODE_REMOTE, &stick, &in);
+        CHECK(in.buttons[cases[i].expected] && pressed_count(&in) == 1);
+    }
+}
+
+static void test_nunchuk(void)
+{
+    uni_gamepad_t gp = {.buttons = BUTTON_TRIGGER_L | BUTTON_SHOULDER_L | BUTTON_A, .axis_y = -512};
+    wii_input_t in;
+    map_inputs(CONTROLLER_MODE_NUNCHUK, &gp, &in);
+    CHECK(in.buttons[WIIMOTE_BUTTON_NUNCHUK_Z] && in.buttons[WIIMOTE_BUTTON_NUNCHUK_C] &&
+          in.buttons[WIIMOTE_BUTTON_A] && pressed_count(&in) == 3);
+    CHECK(NEAR(in.axes[WIIMOTE_AXIS_NUNCHUK_Y], 1.0f));
+}
+
+static void test_shortcut(void)
+{
+    controller_mode_t mode = CONTROLLER_MODE_COUNT;
+    uni_gamepad_t gp = {.misc_buttons = MISC_BUTTON_SELECT, .dpad = DPAD_RIGHT};
+    CHECK(mode_shortcut(&gp, &mode) && mode == CONTROLLER_MODE_NUNCHUK);
+    gp.dpad = DPAD_LEFT;
+    CHECK(mode_shortcut(&gp, &mode) && mode == CONTROLLER_MODE_REMOTE);
+    gp.dpad = DPAD_UP;
+    CHECK(mode_shortcut(&gp, &mode) && mode == CONTROLLER_MODE_CLASSIC);
+    gp.dpad = 0;
+    CHECK(!mode_shortcut(&gp, &mode));
+    gp.dpad = DPAD_UP;
+    gp.misc_buttons = MISC_BUTTON_SELECT | MISC_BUTTON_START; /* sync combo */
+    CHECK(!mode_shortcut(&gp, &mode));
+}
+
+static void test_accel(void)
+{
+    uni_gamepad_t none = {0};
+    uni_gamepad_t flat = {.accel = {0, G, 0}};
+    uni_gamepad_t right_down = {.accel = {-G, 0, 0}};
+    wii_accel_raw_t raw = accel_to_raw(map_accel(CONTROLLER_MODE_NUNCHUK, &none));
+    CHECK(raw.x == 0x200 && raw.y == 0x200 && raw.z == 0x26a);
+    raw = accel_to_raw(map_accel(CONTROLLER_MODE_REMOTE, &flat));
+    CHECK(raw.x == 0x200 && raw.y == 0x200 && raw.z == 0x26a);
+    /* Remote's left side up: +x. */
+    CHECK(NEAR(map_accel(CONTROLLER_MODE_NUNCHUK, &right_down).x, 1.0f));
+    /* Sideways, steering right lifts the nose (+y is the tail): -y. */
+    CHECK(NEAR(map_accel(CONTROLLER_MODE_REMOTE, &right_down).y, -1.0f));
+    CHECK(NEAR(map_accel(CONTROLLER_MODE_CLASSIC, &right_down).z, 1.0f));
+}
+
+static void test_pointer(void)
+{
+    const wii_accel_t idle = {0, 0, 1};
+    pointer_t p;
+    ir_dot_t dots[2];
+    pointer_reset(&p);
+    pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, dots);
+    CHECK(dots[0].visible && dots[1].visible && dots[0].x + dots[1].x == 1024 && dots[0].y == 384);
+    pointer_to_dots(&p, CONTROLLER_MODE_CLASSIC, dots);
+    CHECK(!dots[0].visible && !dots[1].visible);
+
+    /* Turn right (-yaw) and up (+pitch): bar goes left and down in the camera. */
+    uni_gamepad_t gyro = {.gyro = {1.0f, -1.0f, 0}};
+    pointer_update(&p, CONTROLLER_MODE_NUNCHUK, &gyro, idle, 0.1f);
+    CHECK(p.x > 0.3f && p.y > 0.3f);
+    pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, dots);
+    CHECK(dots[0].x + dots[1].x < 1024 && dots[0].y < 384);
+
+    pointer_reset(&p);
+    pointer_update(&p, CONTROLLER_MODE_REMOTE, &gyro, idle, 0.1f);
+    CHECK(p.x == 0 && p.y == 0); /* no gyro pointing sideways */
+
+    uni_gamepad_t stick = {.axis_rx = 511, .axis_ry = -511};
+    for (int i = 0; i < 500; i++) {
+        pointer_update(&p, CONTROLLER_MODE_REMOTE, &stick, idle, 0.02f);
+    }
+    CHECK(p.x > 1.0f && p.x < 1.3f && p.y > 1.0f);
+    pointer_to_dots(&p, CONTROLLER_MODE_REMOTE, dots);
+    CHECK(dots[0].visible && dots[1].visible);
+}
+
+static bool saw_status(wiimote_proto_t *proto, bool plugged)
+{
+    uint8_t pkt[32];
+    int n = wiimote_proto_poll(proto, pkt, sizeof(pkt), 1000);
+    return n == 8 && pkt[1] == 0x20 && ((pkt[4] & 0x02) != 0) == plugged;
+}
+
+/* What the console sees when the adapter unplugs and plugs the next extension. */
+static void test_swap_is_announced(void)
+{
+    const uint8_t classic_id[6] = {0x00, 0x00, 0xa4, 0x20, 0x01, 0x01};
+    const uint8_t nunchuk_id[6] = {0x00, 0x00, 0xa4, 0x20, 0x00, 0x00};
+    wiimote_proto_t proto;
+    uint8_t id[6], error;
+    wiimote_proto_init(&proto, controller_mode_extension(CONTROLLER_MODE_CLASSIC), 0xc0);
+    proto.link_up = true;
+    CHECK(wiimote_ext_read(&proto.ext, 0xa400fa, id, 6, &error) == 0 && memcmp(id, classic_id, 6) == 0);
+    wiimote_proto_set_extension(&proto, WIIMOTE_EXT_NONE);
+    CHECK(saw_status(&proto, false));
+    CHECK(wiimote_ext_read(&proto.ext, 0xa400fa, id, 6, &error) != 0);
+    wiimote_proto_set_extension(&proto, controller_mode_extension(CONTROLLER_MODE_NUNCHUK));
+    CHECK(saw_status(&proto, true));
+    CHECK(wiimote_ext_read(&proto.ext, 0xa400fa, id, 6, &error) == 0 && memcmp(id, nunchuk_id, 6) == 0);
+}
+
+int main(void)
+{
+    test_classic_does_not_mirror();
+    test_sideways_dpad();
+    test_nunchuk();
+    test_shortcut();
+    test_accel();
+    test_pointer();
+    test_swap_is_announced();
+    printf(g_fails ? "%d checks failed\n" : "all input map tests passed\n", g_fails);
+    return g_fails != 0;
+}
