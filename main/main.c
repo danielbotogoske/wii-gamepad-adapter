@@ -24,9 +24,11 @@
  * Afterwards both are remembered. Press PS/Home on the gamepad: it reconnects
  * to the ESP32, and the ESP32 reconnects to the Wii (any button retries).
  * Hold BOOT for 5 s to forget the Wii and all gamepads.
+ *
+ * Modes: hold Share/Select + D-pad left (Wii Remote sideways), up (Classic
+ * Controller) or right (Nunchuk) for 1 s. The gamepad rumbles 1, 2 or 3 times.
  */
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,9 +40,15 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
+#include "gamepad_search.h"
+#include "input_map.h"
+#include "profile.h"
+#include "settings_store.h"
+#include "status_service.h"
 #include "wiimote.h"
 #include "wiimote_btstack.h"
 
@@ -56,16 +64,25 @@
  * models). Scanning only runs while no gamepad is connected, so this costs the
  * console link nothing once a gamepad is in use. 0: Bluetooth Classic only. */
 #define ADAPTER_ENABLE_BLE 1
-/* Also press the matching Wii Remote buttons, so screens that only listen to
- * the remote ("Press A", Wii Menu, HOME menu) work from the gamepad. */
-#define ADAPTER_MIRROR_CORE_BUTTONS 1
-/* 1: the Wii's a/b/x/y follow the gamepad's labels instead of positions. */
-#define ADAPTER_LABEL_LAYOUT 0
+/* Phone panel over Bluetooth LE (web/index.html). Needs ADAPTER_ENABLE_BLE. */
+#define ADAPTER_ENABLE_PANEL 1
 
-#define STICK_DEADZONE 0.08f
-#define TRIGGER_DIGITAL_THRESHOLD 0.85f
 #define SYNC_COMBO_HOLD_MS 3000
 #define FORGET_HOLD_MS 5000
+#define MODE_COMBO_HOLD_MS 1000
+/* The extension stays unplugged this long, so the console notices the swap. */
+#define EXTENSION_SWAP_MS 500
+#define SAVE_SETTINGS_DELAY_MS 1500
+#define MODE_PULSE_ON_MS 150
+#define MODE_PULSE_PERIOD_MS 400
+#define IR_DOT_SIZE 3
+#define DIM_LIGHT_DIVISOR 8
+/* Page scan while waiting for a gamepad, in 0.625 ms: 22.5 ms every 320 ms.
+ * The normal 11 ms every 1.28 s is what WiimoteAnything uses. */
+#define WAITING_PAGE_SCAN_INTERVAL 0x0200
+#define WAITING_PAGE_SCAN_WINDOW 0x0024
+#define NORMAL_PAGE_SCAN_INTERVAL 0x0800
+#define NORMAL_PAGE_SCAN_WINDOW 0x0012
 /* Button presses retry a failed page at most this often. */
 #define RECONNECT_RETRY_MS 1000
 /* After the Wii dropped us (a game or homebrew app starting resets every
@@ -90,6 +107,12 @@ static uni_hid_device_t *s_pad;
 static bool s_wii_connected;
 static bool s_syncing;
 static bool s_scanning;
+static bool s_waiting_for_gamepad;
+static int64_t s_waiting_since_ms;
+/* A Bluetooth Classic gamepad was used before, so it can page us. BLE ones
+ * reconnect through the scan instead. -1 = not stored yet. */
+static int8_t s_gamepad_known = -1;
+static gamepad_search_t s_search;
 static uint8_t s_wii_leds;
 static bool s_rumble_on;
 static int64_t s_rumble_sent_ms;
@@ -99,9 +122,43 @@ static int64_t s_auto_reconnect_until_ms = -1;
 static int64_t s_auto_next_page_ms;
 static int64_t s_repage_at_ms = -1;
 static bool s_we_dropped_wii;
+static uint8_t s_gamepad_battery;
+static uint16_t s_wii_drops;
+static uint16_t s_gamepad_drops;
 
-static uint16_t s_buttons;
-static uint8_t s_misc;
+static uni_gamepad_t s_gamepad; /* Last report. */
+static controller_mode_t s_mode = PROFILE_DEFAULT_MODE;
+static controller_mode_t s_mode_wanted;
+static int64_t s_mode_combo_since_ms = -1;
+static bool s_mute_until_release; /* The mode shortcut is still held. */
+static int64_t s_plug_extension_at_ms = -1;
+static int s_mode_pulses_left;
+static int64_t s_next_pulse_ms;
+static pointer_t s_pointer;
+static profile_t s_profile; /* The active one, with the latest changes. */
+static profile_list_t s_profiles;
+/* Light bar per mode: blue, green, orange. */
+static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
+    [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
+    [CONTROLLER_MODE_CLASSIC] = {0x00, 0xff, 0x20},
+    [CONTROLLER_MODE_NUNCHUK] = {0xff, 0x40, 0x00},
+};
+/* When to store what changed in the profile; -1 = nothing to store. */
+static int64_t s_save_settings_at_ms = -1;
+static wii_input_t s_input; /* Last input sent. */
+static motion_t s_motion;
+static int64_t s_motion_us;
+
+/* Timing for the phone panel, measured once a second. */
+#define TIMING_WINDOW_MS 1000
+static struct {
+    int64_t since_ms;
+    uint32_t gamepad_reports;
+    uint16_t gamepad_rate_hz;
+    uint16_t wii_rate_hz;
+    uint32_t button_delay_us;
+    uint32_t button_delay_max_us;
+} s_timing = {.button_delay_us = ADAPTER_DELAY_UNKNOWN, .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
 static int64_t s_combo_since_ms = -1;
 
 static btstack_timer_source_t s_tick;
@@ -115,11 +172,44 @@ static int64_t now_ms(void)
 
 /* ------------------------------------------------------ orchestration -- */
 
+static bool gamepad_is_connecting(void)
+{
+    static const bd_addr_t k_no_addr;
+    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
+        const uni_hid_device_t *d = uni_hid_device_get_instance_for_idx(i);
+        if (bd_addr_cmp(d->conn.btaddr, k_no_addr) != 0 && d->conn.state != UNI_BT_CONN_STATE_DEVICE_READY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A gamepad that reconnects pages us, so listen more often while waiting. */
+static void update_page_scan(bool waiting)
+{
+    if (waiting == s_waiting_for_gamepad) {
+        return;
+    }
+    s_waiting_for_gamepad = waiting;
+    if (waiting) {
+        s_waiting_since_ms = now_ms();
+        gap_set_page_scan_activity(WAITING_PAGE_SCAN_INTERVAL, WAITING_PAGE_SCAN_WINDOW);
+    } else if (!s_syncing) { /* The sync window has its own setting. */
+        gap_set_page_scan_activity(NORMAL_PAGE_SCAN_INTERVAL, NORMAL_PAGE_SCAN_WINDOW);
+    }
+}
+
 /* Inquiry for new gamepads only when there is no gamepad and no sync window.
  * Bonded gamepads reconnect by paging us, which needs no inquiry at all. */
 static void update_scanning(void)
 {
-    bool want = (s_pad == NULL) && !s_syncing;
+    const gamepad_search_input_t input = {
+        .waiting = s_pad == NULL && !s_syncing,
+        .known = s_gamepad_known > 0,
+        .connecting = gamepad_is_connecting(),
+    };
+    update_page_scan(input.waiting);
+    bool want = gamepad_search_update(&s_search, &input, now_ms());
     if (want == s_scanning) {
         return;
     }
@@ -172,6 +262,8 @@ static void forget_everything(void)
         s_pad = NULL;
     }
     uni_bt_del_keys_unsafe();
+    s_gamepad_known = 0;
+    settings_save_gamepad_known(s_gamepad_known > 0);
     update_scanning();
 }
 
@@ -184,20 +276,13 @@ static void pad_set_leds(uint8_t mask)
     }
     if (s_pad->report_parser.set_player_leds != NULL) {
         s_pad->report_parser.set_player_leds(s_pad, mask & 0x0f);
-    } else if (s_pad->report_parser.set_lightbar_color != NULL) {
-        /* DualShock 4 and friends: a colour per player (dim when none). */
-        static const uint8_t k_colors[5][3] = {
-            {0x08, 0x08, 0x08}, {0x00, 0x00, 0xff}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0x00, 0xff},
-        };
-        int player = 0;
-        for (int i = 0; i < 4; i++) {
-            if (mask & (1u << i)) {
-                player = i + 1;
-                break;
-            }
-        }
-        s_pad->report_parser.set_lightbar_color(s_pad, k_colors[player][0], k_colors[player][1],
-                                                k_colors[player][2]);
+    }
+    if (s_pad->report_parser.set_lightbar_color != NULL) {
+        /* The mode's color, dimmed while the Wii is not connected. */
+        const light_color_t color = s_colors[s_mode];
+        const int divisor = s_wii_connected ? 1 : DIM_LIGHT_DIVISOR;
+        s_pad->report_parser.set_lightbar_color(s_pad, color.red / divisor, color.green / divisor,
+                                                color.blue / divisor);
     }
 }
 
@@ -243,6 +328,7 @@ static void on_wii_connected(void *user)
     s_auto_reconnect_until_ms = -1;
     s_repage_at_ms = -1;
     ESP_LOGI(TAG, "Wii connected");
+    pad_set_leds(s_wii_leds);
 }
 
 static void on_wii_disconnected(void *user)
@@ -263,6 +349,7 @@ static void on_wii_disconnected(void *user)
     if (ours || s_pad == NULL) {
         return;
     }
+    s_wii_drops++;
     /* The Wii hung up while still on (a game or homebrew app starting, the
      * Home menu's "reconnect", radio trouble): come back on our own. 0x15
      * ("powered off") is also what some IOS reloads report. */
@@ -309,115 +396,356 @@ static const wiimote_callbacks_t s_wm_callbacks = {
     .sync_changed = on_wii_sync,
 };
 
-/* ------------------------------------------------------------ mapping -- */
+/* ------------------------------------------------------------- inputs -- */
 
-static void stick(int32_t raw_x, int32_t raw_y, float *out_x, float *out_y)
+static void send_buttons(const uni_gamepad_t *gp)
 {
-    /* Bluepad32: -512..511, +y is down. Wii: -1..1, +y is up. */
-    float x = (float)raw_x / 512.0f;
-    float y = -(float)raw_y / 512.0f;
-    float mag = sqrtf(x * x + y * y);
-    if (mag < STICK_DEADZONE) {
-        *out_x = 0.0f;
-        *out_y = 0.0f;
-        return;
+    map_inputs(&s_profile.buttons, s_mode, gp, &s_input);
+    for (int i = 0; i < WIIMOTE_BUTTON_COUNT; i++) {
+        wiimote_set_button((wiimote_button_t)i, s_input.buttons[i]);
     }
-    /* Radial deadzone, rescaled so the edge still reaches full deflection. */
-    float scale = (mag - STICK_DEADZONE) / (1.0f - STICK_DEADZONE) / mag;
-    if (mag * scale > 1.0f) {
-        scale = 1.0f / mag;
+    for (int i = 0; i < WIIMOTE_AXIS_COUNT; i++) {
+        wiimote_set_axis((wiimote_axis_t)i, s_input.axes[i]);
     }
-    *out_x = x * scale;
-    *out_y = y * scale;
 }
 
-static void map_gamepad(const uni_gamepad_t *gp)
+/* Holding a tilt button means steering, however fast. */
+static bool gamepad_is_shaken(void)
 {
-    const bool up = (gp->dpad & DPAD_UP) != 0;
-    const bool down = (gp->dpad & DPAD_DOWN) != 0;
-    const bool left = (gp->dpad & DPAD_LEFT) != 0;
-    const bool right = (gp->dpad & DPAD_RIGHT) != 0;
+    return motion_is_shaking(&s_motion) && s_input.held_tilt_axis == TILT_AXIS_ALL;
+}
 
-    /* Bluepad32 names face buttons by position, Xbox style:
-     * A = south, B = east, X = west, Y = north.
-     * Classic Controller (Nintendo layout): a = east, b = south, x = north, y = west. */
-#if ADAPTER_LABEL_LAYOUT
-    const bool cc_a = (gp->buttons & BUTTON_A) != 0;
-    const bool cc_b = (gp->buttons & BUTTON_B) != 0;
-    const bool cc_x = (gp->buttons & BUTTON_X) != 0;
-    const bool cc_y = (gp->buttons & BUTTON_Y) != 0;
-#else
-    const bool cc_a = (gp->buttons & BUTTON_B) != 0;
-    const bool cc_b = (gp->buttons & BUTTON_A) != 0;
-    const bool cc_x = (gp->buttons & BUTTON_Y) != 0;
-    const bool cc_y = (gp->buttons & BUTTON_X) != 0;
-#endif
-    const bool plus = (gp->misc_buttons & MISC_BUTTON_START) != 0;
-    const bool minus = (gp->misc_buttons & MISC_BUTTON_SELECT) != 0;
-    const bool home = (gp->misc_buttons & MISC_BUTTON_SYSTEM) != 0;
+static void send_accel(wii_accel_t accel)
+{
+    wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
-    /* Analog triggers (0..1023). Digital-only triggers (SN30 Pro) set the button. */
-    float lt = (float)gp->brake / 1023.0f;
-    float rt = (float)gp->throttle / 1023.0f;
-    if (gp->buttons & BUTTON_TRIGGER_L) {
-        lt = 1.0f;
+    if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || gamepad_is_shaken())) {
+        accel = add_shake(s_mode, accel, wiimote_reports_sent());
     }
-    if (gp->buttons & BUTTON_TRIGGER_R) {
-        rt = 1.0f;
+    if (s_input.shake_nunchuk) {
+        nunchuk = add_shake(CONTROLLER_MODE_REMOTE, nunchuk, wiimote_reports_sent());
     }
-    if (lt > 1.0f) lt = 1.0f;
-    if (rt > 1.0f) rt = 1.0f;
+    const wii_accel_raw_t remote_raw = accel_to_raw(accel);
+    const wii_accel_raw_t nunchuk_raw = accel_to_raw(nunchuk);
+    wiimote_set_accel(remote_raw.x, remote_raw.y, remote_raw.z);
+    wiimote_set_nunchuk_accel(nunchuk_raw.x, nunchuk_raw.y, nunchuk_raw.z);
+}
 
-    float lx, ly, rx, ry;
-    stick(gp->axis_x, gp->axis_y, &lx, &ly);
-    stick(gp->axis_rx, gp->axis_ry, &rx, &ry);
+static void send_pointer(void)
+{
+    static ir_dot_t s_sent[2];
+    ir_dot_t dots[2];
+    pointer_to_dots(&s_pointer, s_mode, dots);
+    for (int i = 0; i < 2; i++) {
+        /* Setting a dot always triggers a report: stay quiet when nothing moved. */
+        if (dots[i].x == s_sent[i].x && dots[i].y == s_sent[i].y && dots[i].visible == s_sent[i].visible) {
+            continue;
+        }
+        s_sent[i] = dots[i];
+        wiimote_set_ir_dot(i, dots[i].x, dots[i].y, dots[i].visible ? IR_DOT_SIZE : -1);
+    }
+}
 
-    /* Classic Controller: L/R are the analog triggers (with a click at the end
-     * of travel), ZL/ZR the small inner buttons -> gamepad L1/R1. */
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_UP, up);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_DOWN, down);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_LEFT, left);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_RIGHT, right);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_A, cc_a);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_B, cc_b);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_X, cc_x);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_Y, cc_y);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_PLUS, plus);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_MINUS, minus);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_HOME, home);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_ZL, (gp->buttons & BUTTON_SHOULDER_L) != 0);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_ZR, (gp->buttons & BUTTON_SHOULDER_R) != 0);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_L, lt >= TRIGGER_DIGITAL_THRESHOLD);
-    wiimote_set_button(WIIMOTE_BUTTON_CLASSIC_R, rt >= TRIGGER_DIGITAL_THRESHOLD);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_LT, lt);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_RT, rt);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_LX, lx);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_LY, ly);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_RX, rx);
-    wiimote_set_axis(WIIMOTE_AXIS_CLASSIC_RY, ry);
-
-#if ADAPTER_MIRROR_CORE_BUTTONS
-    wiimote_set_button(WIIMOTE_BUTTON_UP, up);
-    wiimote_set_button(WIIMOTE_BUTTON_DOWN, down);
-    wiimote_set_button(WIIMOTE_BUTTON_LEFT, left);
-    wiimote_set_button(WIIMOTE_BUTTON_RIGHT, right);
-    wiimote_set_button(WIIMOTE_BUTTON_A, cc_a);
-    wiimote_set_button(WIIMOTE_BUTTON_B, cc_b);
-    wiimote_set_button(WIIMOTE_BUTTON_ONE, cc_y);
-    wiimote_set_button(WIIMOTE_BUTTON_TWO, cc_x);
-    wiimote_set_button(WIIMOTE_BUTTON_PLUS, plus);
-    wiimote_set_button(WIIMOTE_BUTTON_MINUS, minus);
-#endif
-    /* HOME on the remote always works, even in screens that ignore the CC. */
-    wiimote_set_button(WIIMOTE_BUTTON_HOME, home);
+/* Runs on every gamepad report and on every tick: a held stick or shake button
+ * keeps moving things even when the gamepad has nothing new to report. */
+static void update_motion(const uni_gamepad_t *gp)
+{
+    const int64_t now_us = esp_timer_get_time();
+    float dt_s = (float)(now_us - s_motion_us) / 1e6f;
+    s_motion_us = now_us;
+    if (dt_s > 0.1f) {
+        dt_s = 0.1f;
+    }
+    wii_accel_t accel = {0.0f, 0.0f, 1.0f};
+    if (motion_update(&s_motion, gp, s_profile.tilt_step_deg, dt_s)) {
+        const tilt_axis_t axis = s_input.held_tilt_axis != TILT_AXIS_ALL ? s_input.held_tilt_axis
+                                                                                 : (tilt_axis_t)s_profile.tilt_axis;
+        const pad_vector_t tilt = motion_tilt(&s_motion, s_mode, axis);
+        /* A shake becomes one clean, full gesture, added in send_accel(). With
+         * a single axis, no other movement may leak into the tilt either. */
+        const bool only_tilt = motion_is_shaking(&s_motion) ||
+                               (s_mode == CONTROLLER_MODE_REMOTE && axis != TILT_AXIS_ALL);
+        accel = map_accel(s_mode, only_tilt ? tilt : motion_accel(&s_motion, s_mode, gp, tilt));
+    }
+    if (s_input.center_pointer) {
+        pointer_reset(&s_pointer);
+    } else {
+        pointer_update(&s_pointer, s_mode, gp, &s_motion, dt_s);
+    }
+    send_accel(accel);
+    send_pointer();
 }
 
 static void release_all_inputs(void)
 {
-    uni_gamepad_t idle;
-    memset(&idle, 0, sizeof(idle));
-    map_gamepad(&idle);
+    memset(&s_gamepad, 0, sizeof(s_gamepad));
+    send_buttons(&s_gamepad);
+    update_motion(&s_gamepad);
 }
+
+/* -------------------------------------------------------------- modes -- */
+
+static void save_profile(void)
+{
+    s_save_settings_at_ms = -1;
+    settings_save_profile(s_profiles.active, &s_profile);
+}
+
+static void save_profile_soon(void)
+{
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+}
+
+static void switch_mode(controller_mode_t mode)
+{
+    ESP_LOGI(TAG, "Mode: %s", controller_mode_name(mode));
+    s_mode_pulses_left = (int)mode + 1;
+    s_next_pulse_ms = now_ms();
+    if (mode == s_mode) {
+        return;
+    }
+    s_mode = mode;
+    pointer_reset(&s_pointer);
+    release_all_inputs();
+    /* Unplug first: swapping one extension for another in one go would leave
+     * the "extension connected" bit unchanged and the console unaware. */
+    wiimote_set_extension(WIIMOTE_EXT_NONE);
+    s_plug_extension_at_ms = now_ms() + EXTENSION_SWAP_MS;
+    s_profile.mode = (uint8_t)mode;
+    save_profile();
+    pad_set_leds(s_wii_leds);
+}
+
+/* Returns true while the shortcut is held: its buttons are not for the game. */
+static bool handle_mode_shortcut(const uni_gamepad_t *gp)
+{
+    controller_mode_t wanted;
+    if (s_mute_until_release) {
+        s_mute_until_release = (gp->misc_buttons & MISC_BUTTON_SELECT) || gp->dpad;
+        return s_mute_until_release;
+    }
+    if (!mode_shortcut(gp, &wanted)) {
+        s_mode_combo_since_ms = -1;
+        return false;
+    }
+    if (s_mode_combo_since_ms < 0 || wanted != s_mode_wanted) {
+        s_mode_wanted = wanted;
+        s_mode_combo_since_ms = now_ms();
+    }
+    return true;
+}
+
+static void tick_modes(int64_t now)
+{
+    if (s_mode_combo_since_ms >= 0 && now - s_mode_combo_since_ms >= MODE_COMBO_HOLD_MS) {
+        s_mode_combo_since_ms = -1;
+        s_mute_until_release = true;
+        switch_mode(s_mode_wanted);
+    }
+    if (s_plug_extension_at_ms >= 0 && now >= s_plug_extension_at_ms) {
+        s_plug_extension_at_ms = -1;
+        wiimote_set_extension(controller_mode_extension(s_mode));
+    }
+    if (s_mode_pulses_left > 0 && now >= s_next_pulse_ms) {
+        s_mode_pulses_left--;
+        s_next_pulse_ms = now + MODE_PULSE_PERIOD_MS;
+        if (s_pad != NULL && s_pad->report_parser.play_dual_rumble != NULL) {
+            s_pad->report_parser.play_dual_rumble(s_pad, 0, MODE_PULSE_ON_MS, 0x80, 0xff);
+        }
+    }
+}
+
+/* -------------------------------------------------------- phone panel -- */
+
+static uint8_t battery_percent(void)
+{
+    if (s_pad == NULL || s_gamepad_battery == UNI_CONTROLLER_BATTERY_NOT_AVAILABLE) {
+        return ADAPTER_BATTERY_UNKNOWN;
+    }
+    /* Bluepad32: 1 (empty) .. 251 and up (full). */
+    const int percent = (s_gamepad_battery - 1) * 100 / 250;
+    return (uint8_t)(percent > 100 ? 100 : percent);
+}
+
+static void measure_timing(int64_t now)
+{
+    const int64_t elapsed = now - s_timing.since_ms;
+    if (elapsed < TIMING_WINDOW_MS) {
+        return;
+    }
+    wiimote_stats_t wii;
+    wiimote_take_stats(&wii);
+    s_timing.gamepad_rate_hz = (uint16_t)(s_timing.gamepad_reports * 1000 / elapsed);
+    s_timing.wii_rate_hz = (uint16_t)(wii.reports * 1000 / elapsed);
+    /* Without a button press, keep showing the last measurement. */
+    if (wii.button_changes > 0) {
+        s_timing.button_delay_us = wii.button_delay_us / wii.button_changes;
+        s_timing.button_delay_max_us = wii.button_delay_max_us;
+    }
+    s_timing.gamepad_reports = 0;
+    s_timing.since_ms = now;
+}
+
+static void panel_get_status(adapter_status_t *out)
+{
+    *out = (adapter_status_t){
+        .mode = (uint8_t)s_mode,
+        .gamepad_connected = s_pad != NULL,
+        .wii_connected = s_wii_connected,
+        .syncing = s_syncing,
+        .battery_percent = battery_percent(),
+        .player_leds = s_wii_leds,
+        .wii_disconnect_reason = wiimote_last_disconnect_reason(),
+        .uptime_s = (uint32_t)(now_ms() / 1000),
+        .wii_drops = s_wii_drops,
+        .gamepad_drops = s_gamepad_drops,
+        .free_heap_kb = (uint16_t)(esp_get_free_heap_size() / 1024),
+        .gamepad_rate_hz = s_timing.gamepad_rate_hz,
+        .wii_rate_hz = s_timing.wii_rate_hz,
+        .button_delay_us = s_timing.button_delay_us,
+        .button_delay_max_us = s_timing.button_delay_max_us,
+    };
+}
+
+static bool panel_set_mode(uint8_t mode)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    switch_mode((controller_mode_t)mode);
+    return true;
+}
+
+static bool panel_set_button(uint8_t mode, uint8_t button, uint8_t action)
+{
+    if (!button_map_set(&s_profile.buttons, mode, button, action)) {
+        return false;
+    }
+    save_profile_soon();
+    return true;
+}
+
+static bool panel_reset_buttons(uint8_t mode)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    button_map_reset(&s_profile.buttons, (controller_mode_t)mode);
+    save_profile_soon();
+    return true;
+}
+
+static bool panel_set_tilt_step(uint8_t degrees)
+{
+    if (degrees > TILT_STEP_MAX) {
+        return false;
+    }
+    s_profile.tilt_step_deg = degrees;
+    save_profile_soon();
+    return true;
+}
+
+static bool panel_set_tilt_axis(uint8_t axis)
+{
+    if (axis >= TILT_AXIS_COUNT) {
+        return false;
+    }
+    s_profile.tilt_axis = axis;
+    save_profile_soon();
+    return true;
+}
+
+static const profile_t *panel_get_profile(void)
+{
+    return &s_profile;
+}
+
+static const profile_list_t *panel_get_profiles(void)
+{
+    return &s_profiles;
+}
+
+static void activate_slot(uint8_t slot)
+{
+    s_profiles.active = slot;
+    settings_save_active_slot(slot);
+}
+
+/* The new profile starts as a copy of the active one. */
+static bool panel_create_profile(const uint8_t *name, uint16_t size)
+{
+    const uint8_t slot = profile_free_slot(&s_profiles);
+    profile_t created = s_profile;
+    if (slot >= PROFILE_COUNT || !profile_set_name(&created, name, size)) {
+        return false;
+    }
+    save_profile();
+    s_profile = created;
+    memcpy(s_profiles.names[slot], created.name, PROFILE_NAME_SIZE);
+    activate_slot(slot);
+    save_profile();
+    return true;
+}
+
+static bool panel_select_profile(uint8_t slot)
+{
+    if (!profile_exists(&s_profiles, slot)) {
+        return false;
+    }
+    save_profile();
+    if (!settings_load_profile(slot, &s_profile)) {
+        return false;
+    }
+    activate_slot(slot);
+    switch_mode((controller_mode_t)s_profile.mode);
+    return true;
+}
+
+static bool panel_delete_profile(uint8_t slot)
+{
+    if (slot == 0 || !profile_exists(&s_profiles, slot)) {
+        return false;
+    }
+    if (slot == s_profiles.active && !panel_select_profile(0)) {
+        return false;
+    }
+    settings_erase_profile(slot);
+    memset(s_profiles.names[slot], 0, PROFILE_NAME_SIZE);
+    return true;
+}
+
+static const light_color_t *panel_get_colors(void)
+{
+    return s_colors;
+}
+
+static bool panel_set_color(uint8_t mode, light_color_t color)
+{
+    if (mode >= CONTROLLER_MODE_COUNT) {
+        return false;
+    }
+    s_colors[mode] = color;
+    settings_save_colors(s_colors);
+    pad_set_leds(s_wii_leds);
+    return true;
+}
+
+static const status_service_callbacks_t s_panel_callbacks = {
+    .get_status = panel_get_status,
+    .set_mode = panel_set_mode,
+    .start_sync = start_sync,
+    .set_button = panel_set_button,
+    .reset_buttons = panel_reset_buttons,
+    .set_tilt_step = panel_set_tilt_step,
+    .set_tilt_axis = panel_set_tilt_axis,
+    .get_profile = panel_get_profile,
+    .get_profiles = panel_get_profiles,
+    .create_profile = panel_create_profile,
+    .select_profile = panel_select_profile,
+    .delete_profile = panel_delete_profile,
+    .get_colors = panel_get_colors,
+    .set_color = panel_set_color,
+};
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */
 
@@ -434,6 +762,14 @@ static void adapter_on_init_complete(void)
     /* One physical DualSense = one slot (no virtual touchpad mouse). */
     uni_virtual_device_set_enabled(false);
 
+#if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
+    status_service_init(&s_panel_callbacks);
+#endif
+
+    if (s_gamepad_known < 0) {
+        /* Older firmware did not store it, but it paired the gamepad before the Wii. */
+        s_gamepad_known = wiimote_has_paired_host();
+    }
     if (wiimote_has_paired_host()) {
         ESP_LOGI(TAG, "Ready. Press PS/Home on your gamepad; the adapter then connects to the Wii.");
     } else {
@@ -447,7 +783,6 @@ static void adapter_on_init_complete(void)
 
 static uni_error_t adapter_on_device_discovered(bd_addr_t addr, const char *name, uint16_t cod, uint8_t rssi)
 {
-    (void)addr;
     (void)rssi;
     if (s_pad != NULL) {
         return UNI_ERROR_IGNORE_DEVICE;
@@ -456,6 +791,11 @@ static uni_error_t adapter_on_device_discovered(bd_addr_t addr, const char *name
     if ((cod & UNI_BT_COD_MINOR_MASK) & UNI_BT_COD_MINOR_KEYBOARD_AND_MICE) {
         ESP_LOGI(TAG, "Ignoring keyboard/mouse %s", name ? name : "");
         return UNI_ERROR_IGNORE_DEVICE;
+    }
+    if (uni_hid_device_get_instance_for_address(addr) == NULL) {
+        /* Found by inquiry, so it is in pairing mode and may have dropped its
+         * link key. Pair again instead of trying ours first. */
+        gap_drop_link_key_for_bd_addr(addr);
     }
     return UNI_ERROR_SUCCESS;
 }
@@ -472,9 +812,12 @@ static void adapter_on_device_disconnected(uni_hid_device_t *d)
     }
     ESP_LOGI(TAG, "Gamepad disconnected");
     s_pad = NULL;
+    s_gamepad_drops++;
+    s_gamepad_battery = UNI_CONTROLLER_BATTERY_NOT_AVAILABLE;
     s_combo_since_ms = -1;
-    s_buttons = 0;
-    s_misc = 0;
+    s_mode_combo_since_ms = -1;
+    s_mute_until_release = false;
+    s_mode_pulses_left = 0;
     release_all_inputs();
     s_auto_reconnect_until_ms = -1;
     s_repage_at_ms = -1;
@@ -492,6 +835,12 @@ static void adapter_on_device_disconnected(uni_hid_device_t *d)
     update_scanning();
 }
 
+/* Bluepad32 only fills in the protocol of BLE devices, never BR_EDR. */
+static bool gamepad_is_classic(const uni_hid_device_t *d)
+{
+    return d->conn.protocol != UNI_BT_CONN_PROTOCOL_BLE;
+}
+
 static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
 {
     if (s_pad != NULL && s_pad != d) {
@@ -500,9 +849,15 @@ static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
     }
     s_pad = d;
     s_battery_sent = 0;
+    ESP_LOGI(TAG, "Gamepad took %lld ms to connect", (long long)(now_ms() - s_waiting_since_ms));
+    int8_t known = gamepad_is_classic(d);
+    if (s_gamepad_known != known) {
+        s_gamepad_known = known;
+        settings_save_gamepad_known(s_gamepad_known > 0);
+    }
     ESP_LOGI(TAG, "Gamepad ready: %s, %s (%s, %s)", d->name, uni_gamepad_get_model_name(d->controller_type),
-             bd_addr_to_str(d->conn.btaddr), d->conn.protocol == UNI_BT_CONN_PROTOCOL_BLE ? "BLE" : "Classic");
-    if (d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR) {
+             bd_addr_to_str(d->conn.btaddr), gamepad_is_classic(d) ? "Classic" : "BLE");
+    if (gamepad_is_classic(d)) {
         /* Now that Bluepad32 is done with it: ESP32 master, no sniff, short
          * poll interval, so it shares the radio well with the Wii link. */
         wiimote_btstack_tune_link(d->conn.handle, d->conn.btaddr);
@@ -529,8 +884,9 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
     }
     const uni_gamepad_t *gp = &ctl->gamepad;
 
-    s_buttons = gp->buttons;
-    s_misc = gp->misc_buttons;
+    s_timing.gamepad_reports++;
+    s_gamepad = *gp;
+    s_gamepad_battery = ctl->battery;
 
     if (ctl->battery != UNI_CONTROLLER_BATTERY_NOT_AVAILABLE && ctl->battery != s_battery_sent) {
         /* Bluepad32 1..251 (DualSense: 10 % steps) -> Wii 0x20..0xC8. The Wii
@@ -539,7 +895,13 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
         wiimote_set_battery(ctl->battery <= 1 ? 0x10 : (uint8_t)(0x20 + (ctl->battery * 0xa8u) / 255u));
     }
 
-    map_gamepad(gp);
+    if (handle_mode_shortcut(gp)) {
+        static const uni_gamepad_t k_idle;
+        send_buttons(&k_idle);
+    } else {
+        send_buttons(gp);
+    }
+    update_motion(gp);
     /* Send this report now instead of at the next 5 ms flush. */
     wiimote_send_now();
 
@@ -582,7 +944,7 @@ static void tick(btstack_timer_source_t *ts)
 
     /* Select + Start held: sync again (e.g. to pair with another Wii). */
     const uint8_t combo = MISC_BUTTON_SELECT | MISC_BUTTON_START;
-    if (s_pad != NULL && (s_misc & combo) == combo) {
+    if (s_pad != NULL && (s_gamepad.misc_buttons & combo) == combo) {
         if (s_combo_since_ms < 0) {
             s_combo_since_ms = now;
         } else if (now - s_combo_since_ms >= SYNC_COMBO_HOLD_MS && !s_syncing) {
@@ -635,6 +997,19 @@ static void tick(btstack_timer_source_t *ts)
         pad_rumble(true);
     }
 
+    update_scanning();
+    tick_modes(now);
+    if (s_save_settings_at_ms >= 0 && now >= s_save_settings_at_ms) {
+        save_profile();
+    }
+#if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
+    measure_timing(now);
+    status_service_tick(now);
+#endif
+    if (s_pad != NULL) {
+        update_motion(&s_gamepad);
+    }
+
     btstack_run_loop_set_timer(ts, TICK_MS);
     btstack_run_loop_add_timer(ts);
 }
@@ -666,8 +1041,14 @@ int app_main(void)
     /* 2. WiimoteAnything before Bluepad32, so it sees the console first.
      *    Non-console traffic on the HID PSMs goes to Bluepad32. */
     wiimote_btstack_set_fallback_handler(uni_bt_packet_handler);
+    settings_load_profiles(&s_profiles, &s_profile);
+    settings_load_colors(s_colors);
+    s_gamepad_known = settings_load_gamepad_known();
+    s_mode = (controller_mode_t)s_profile.mode;
+    ESP_LOGI(TAG, "Profile %u: %.*s", s_profiles.active, PROFILE_NAME_SIZE, s_profile.name);
+    ESP_LOGI(TAG, "Mode: %s", controller_mode_name(s_mode));
     const wiimote_config_t wm_cfg = {
-        .extension = WIIMOTE_EXT_CLASSIC,
+        .extension = controller_mode_extension(s_mode),
         .battery = 0xC0,
         .callbacks = &s_wm_callbacks,
         .external_stack = true,

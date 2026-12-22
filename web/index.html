@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#eef2f5">
+<title>Adaptador Wii</title>
+<style>
+  :root {
+    --page: #eef2f5; --surface: #fff; --ink: #22313c; --muted: #5d6d79;
+    --line: #d3dce3; --accent: #0079a8; --on-accent: #fff; --ok: #1f7a4d; --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #12191f; --surface: #1b252d; --ink: #e6edf2; --muted: #9aabb8;
+      --line: #32414d; --accent: #4cc3ee; --on-accent: #08222d; --ok: #6bd3a0; --error: #ff9c94;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 0 0 10px; }
+  p { margin: 0; }
+  button { font: inherit; color: inherit; cursor: pointer; min-height: 48px; border-radius: 12px;
+           border: 1px solid var(--line); background: var(--surface); padding: 10px 16px; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  #message { color: var(--muted); }
+  #message.error { color: var(--error); }
+  #modes { display: grid; gap: 8px; }
+  #modes button { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+  #modes button[aria-pressed="true"] { border: 2px solid var(--accent); padding: 9px 15px; }
+  #modes strong { display: block; }
+  #modes small { color: var(--muted); font-size: .875rem; }
+  #modes .mark { color: var(--accent); font-weight: 600; visibility: hidden; }
+  #modes [aria-pressed="true"] .mark { visibility: visible; }
+  dl { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  dl div { display: flex; justify-content: space-between; gap: 16px; padding: 11px 16px; }
+  dl div + div { border-top: 1px solid var(--line); }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dd.ok { color: var(--ok); font-weight: 600; }
+  .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  .rows label { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 8px 6px 16px; }
+  .rows label + label { border-top: 1px solid var(--line); }
+  select { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px;
+           min-height: 44px; flex: 0 0 56%; min-width: 0; padding: 6px 10px; }
+  select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .rows input[type="color"] { flex: 0 0 72px; height: 44px; padding: 4px; background: var(--page);
+                              border: 1px solid var(--line); border-radius: 8px; }
+  .rows input[type="color"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  #reset-buttons { width: 100%; margin-top: 12px; }
+  .note { margin-top: 8px; color: var(--muted); font-size: .875rem; }
+  #events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #events li { display: flex; gap: 12px; }
+  time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Adaptador Wii</h1>
+    <button id="connect" class="primary">Conectar</button>
+  </header>
+  <p id="message" role="status">Ligue a ESP, ative o Bluetooth do celular e toque em Conectar.</p>
+
+  <div id="panel" hidden style="display:grid;gap:24px">
+    <section id="profiles">
+      <h2>Perfil do jogo</h2>
+      <div class="rows"><label>Perfil ativo<select id="profile"></select></label></div>
+      <p class="note">O perfil guarda o modo, os botões e a inclinação. O que você mudar fica salvo no perfil ativo.</p>
+      <div class="actions">
+        <button id="create-profile">Novo perfil</button>
+        <button id="delete-profile">Apagar</button>
+      </div>
+    </section>
+    <section>
+      <h2>Modo do controle</h2>
+      <div id="modes"></div>
+    </section>
+    <section id="colors">
+      <h2>Cor da barra de luz</h2>
+      <div id="color-list" class="rows"></div>
+      <p class="note">Vale para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.</p>
+    </section>
+    <section id="buttons">
+      <h2>Botões no modo <span id="buttons-mode"></span></h2>
+      <div id="button-list" class="rows"></div>
+      <p class="note">Cada mudança vale na hora e fica salva na ESP. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
+      <button id="reset-buttons">Restaurar os botões deste modo</button>
+    </section>
+    <section id="motion">
+      <h2>Inclinação</h2>
+      <div class="rows"><label>Tamanho do passo<select id="tilt-step"></select></label>
+        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label></div>
+      <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão.</p>
+      <p id="tilt-axis-note" class="note">Para travar um eixo só em alguns momentos, deixe em Todos e escolha “Segurar: só para os lados” em um botão acima.</p>
+    </section>
+    <section>
+      <h2>Conexões</h2>
+      <dl>
+        <div><dt>Controle</dt><dd id="gamepad"></dd></div>
+        <div><dt>Bateria do controle</dt><dd id="battery"></dd></div>
+        <div><dt>Wii</dt><dd id="wii"></dd></div>
+        <div><dt>Jogador</dt><dd id="player"></dd></div>
+      </dl>
+    </section>
+    <section id="timing">
+      <h2>Atraso e fluidez</h2>
+      <dl>
+        <div><dt>Atraso dos botões na ESP</dt><dd id="button-delay"></dd></div>
+        <div><dt>Pior atraso recente</dt><dd id="button-delay-max"></dd></div>
+        <div><dt>Leituras do controle</dt><dd id="gamepad-rate"></dd></div>
+        <div><dt>Envios ao Wii</dt><dd id="wii-rate"></dd></div>
+      </dl>
+      <p class="note">Não inclui o atraso do Bluetooth, do jogo e da TV. Feche o painel para jogar: ele usa o mesmo rádio.</p>
+    </section>
+    <section>
+      <h2>ESP</h2>
+      <dl>
+        <div><dt>Ligada há</dt><dd id="uptime"></dd></div>
+        <div><dt>Quedas do Wii</dt><dd id="wii-drops"></dd></div>
+        <div><dt>Quedas do controle</dt><dd id="gamepad-drops"></dd></div>
+        <div><dt>Memória livre</dt><dd id="heap"></dd></div>
+      </dl>
+    </section>
+    <button id="sync">Parear com o Wii</button>
+    <section>
+      <h2>Eventos desde que você conectou</h2>
+      <ol id="events"></ol>
+    </section>
+  </div>
+</main>
+<script>
+const SERVICE = '7d1e0001-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const STATUS = '7d1e0002-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const COMMAND = '7d1e0003-5c8b-4f7e-9a63-2b6f0c9d4e10';
+const STATUS_VERSION = 1;
+const COMMAND_SET_MODE = 1;
+const COMMAND_SYNC = 2;
+const COMMAND_SET_BUTTON = 3;
+const COMMAND_RESET_BUTTONS = 4;
+const COMMAND_SET_TILT_STEP = 5;
+const COMMAND_SET_TILT_AXIS = 6;
+const COMMAND_CREATE_PROFILE = 7;
+const COMMAND_SELECT_PROFILE = 8;
+const COMMAND_DELETE_PROFILE = 9;
+const COMMAND_SET_COLOR = 10;
+const TILT_STEPS = [0, 5, 10, 15, 20, 30]; // Degrees; 0 moves smoothly.
+const BATTERY_UNKNOWN = 0xff;
+const DELAY_UNKNOWN = 0xff;
+const TIMING_OFFSET = 16; // Older firmware ends here.
+const MAX_EVENTS = 30;
+const MODES = [
+  { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
+  { name: 'Classic Controller', hint: 'Share + cima' },
+  { name: 'Nunchuk', hint: 'Share + direita' },
+];
+
+// Same order as pad_button_t and wii_action_t in main/button_map.h.
+const PAD_BUTTONS = ['Seta para cima', 'Seta para baixo', 'Seta para a esquerda', 'Seta para a direita', '✕ Xis', '○ Bola',
+  '□ Quadrado', '△ Triângulo', 'L1', 'R1', 'L2', 'R2', 'L3', 'R3', 'Share', 'Options'];
+const ACTIONS = ['Nada', 'Cima', 'Baixo', 'Esquerda', 'Direita', 'A', 'B', '1', '2', '+', '−', 'HOME', 'C', 'Z', 'X', 'Y',
+  'L', 'R', 'ZL', 'ZR', 'Chacoalhar', 'Chacoalhar o Nunchuk', 'Centralizar o ponteiro',
+  'Segurar: só para os lados', 'Segurar: só frente e trás'];
+const TILT_AXES = ['Todos', 'Só para os lados', 'Só frente e trás']; // Same order as tilt_axis_t in main/input_map.h.
+const TILT_ACTIONS = [23, 24]; // Only with firmware that knows the tilt axis.
+const COMMON_ACTIONS = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
+const MODE_ACTIONS = [
+  [...COMMON_ACTIONS, 7, 8, 20, 22, ...TILT_ACTIONS],
+  [...COMMON_ACTIONS, 14, 15, 16, 17, 18, 19],
+  [...COMMON_ACTIONS, 7, 8, 12, 13, 20, 21, 22],
+];
+const MAP_OFFSET = 20; // One version byte, then modes x buttons.
+const MAP_VERSION = 1;
+const TILT_STEP_OFFSET = MAP_OFFSET + 1 + MODES.length * PAD_BUTTONS.length;
+const TILT_AXIS_OFFSET = TILT_STEP_OFFSET + 1;
+const PROFILES_OFFSET = TILT_AXIS_OFFSET + 1; // Active slot, number of slots, names.
+const PROFILE_NAME_SIZE = 18; // UTF-8 bytes, see main/profile.h.
+
+const $ = (id) => document.getElementById(id);
+let device = null;
+let command = null;
+let statusSource = null;
+let last = null;
+let buttonMap = null; // [mode][button] -> action, or null on older firmware
+
+const modeButtons = MODES.map(({ name, hint }, mode) => {
+  const button = document.createElement('button');
+  button.innerHTML = `<span><strong>${name}</strong><small>${hint}</small></span><span class="mark">Ativo</span>`;
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => send([COMMAND_SET_MODE, mode]));
+  $('modes').append(button);
+  return button;
+});
+
+const buttonSelects = PAD_BUTTONS.map((name, button) => {
+  const label = document.createElement('label');
+  const select = document.createElement('select');
+  select.addEventListener('change', () => changeButton(button, Number(select.value)));
+  label.append(name, select);
+  $('button-list').append(label);
+  return select;
+});
+
+function parseButtonMap(view) {
+  const size = MODES.length * PAD_BUTTONS.length;
+  if (view.byteLength < MAP_OFFSET + 1 + size || view.getUint8(MAP_OFFSET) !== MAP_VERSION) return null;
+  return MODES.map((_, mode) =>
+    PAD_BUTTONS.map((_, button) => view.getUint8(MAP_OFFSET + 1 + mode * PAD_BUTTONS.length + button)));
+}
+
+function renderButtons(mode) {
+  $('buttons').hidden = !buttonMap || !MODES[mode];
+  if ($('buttons').hidden) return;
+  $('buttons-mode').textContent = MODES[mode].name;
+  buttonSelects.forEach((select, button) => {
+    if (select.dataset.mode !== String(mode)) {
+      select.replaceChildren(...MODE_ACTIONS[mode]
+        .filter((action) => tiltAxis !== null || !TILT_ACTIONS.includes(action))
+        .map((action) => new Option(ACTIONS[action], action)));
+      select.dataset.mode = mode;
+    }
+    select.value = buttonMap[mode][button];
+  });
+}
+
+async function changeButton(button, action) {
+  const { mode } = last;
+  if (await send([COMMAND_SET_BUTTON, mode, button, action])) {
+    buttonMap[mode][button] = action;
+    say(`${PAD_BUTTONS[button]} agora faz: ${ACTIONS[action]}.`);
+  }
+  renderButtons(last?.mode);
+}
+
+const tiltStepName = (degrees) => (degrees ? `${degrees} graus` : 'Sem passos');
+let tiltStep = null; // null on older firmware
+let tiltAxis = null; // likewise
+$('tilt-step').append(...TILT_STEPS.map((degrees) => new Option(tiltStepName(degrees), degrees)));
+$('tilt-axis').append(...TILT_AXES.map((name, axis) => new Option(name, axis)));
+
+function renderTiltStep() {
+  $('motion').hidden = tiltStep === null;
+  $('tilt-step').value = tiltStep ?? '';
+}
+
+async function changeTiltStep() {
+  const degrees = Number($('tilt-step').value);
+  if (await send([COMMAND_SET_TILT_STEP, degrees])) {
+    tiltStep = degrees;
+    say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
+  }
+  renderTiltStep();
+}
+
+function renderTiltAxis() {
+  $('tilt-axis-row').hidden = $('tilt-axis-note').hidden = tiltAxis === null;
+  $('tilt-axis').value = tiltAxis ?? '';
+}
+
+async function changeTiltAxis() {
+  const axis = Number($('tilt-axis').value);
+  if (await send([COMMAND_SET_TILT_AXIS, axis])) {
+    tiltAxis = axis;
+    say(`Eixos da inclinação: ${TILT_AXES[axis].toLowerCase()}.`);
+  }
+  renderTiltAxis();
+}
+
+let profiles = null; // { active, names } with '' for a free slot, or null on older firmware
+let colors = null; // likewise: [mode] -> '#rrggbb'
+
+const colorInputs = MODES.map(({ name }, mode) => {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.addEventListener('change', () => changeColor(mode, input.value));
+  label.append(name, input);
+  $('color-list').append(label);
+  return input;
+});
+
+function parseProfiles(view) {
+  if (view.byteLength < PROFILES_OFFSET + 2) return null;
+  const decoder = new TextDecoder();
+  const names = Array.from({ length: view.getUint8(PROFILES_OFFSET + 1) }, (_, slot) => {
+    const start = view.byteOffset + PROFILES_OFFSET + 2 + slot * PROFILE_NAME_SIZE;
+    return decoder.decode(new Uint8Array(view.buffer, start, PROFILE_NAME_SIZE)).replace(/\0+$/, '');
+  });
+  return { active: view.getUint8(PROFILES_OFFSET), names };
+}
+
+function parseColors(view) {
+  if (!profiles) return null;
+  const offset = PROFILES_OFFSET + 2 + profiles.names.length * PROFILE_NAME_SIZE;
+  if (view.byteLength < offset + MODES.length * 3) return null;
+  return MODES.map((_, mode) => `#${[0, 1, 2]
+    .map((part) => view.getUint8(offset + mode * 3 + part).toString(16).padStart(2, '0')).join('')}`);
+}
+
+function renderProfiles() {
+  $('profiles').hidden = !profiles;
+  if (!profiles) return;
+  $('profile').replaceChildren(...profiles.names.flatMap((name, slot) => (name ? [new Option(name, slot)] : [])));
+  $('profile').value = profiles.active;
+  $('delete-profile').disabled = profiles.active === 0;
+  $('create-profile').disabled = profiles.names.every(Boolean);
+}
+
+function renderColors() {
+  $('colors').hidden = !colors;
+  colors?.forEach((color, mode) => { colorInputs[mode].value = color; });
+}
+
+function readSettings(view) {
+  buttonMap = parseButtonMap(view);
+  tiltStep = view.byteLength > TILT_STEP_OFFSET ? view.getUint8(TILT_STEP_OFFSET) : null;
+  tiltAxis = view.byteLength > TILT_AXIS_OFFSET ? view.getUint8(TILT_AXIS_OFFSET) : null;
+  profiles = parseProfiles(view);
+  colors = parseColors(view);
+  buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
+  renderTiltStep();
+  renderTiltAxis();
+  renderProfiles();
+  renderColors();
+}
+
+// Sends a command that changes many settings at once, then shows what the ESP has now.
+async function sendAndReload(bytes, message) {
+  if (!(await send(bytes))) {
+    renderProfiles();
+    return;
+  }
+  try {
+    const view = await statusSource.readValue();
+    readSettings(view);
+    onStatus(view);
+    renderButtons(last.mode);
+    say(message);
+  } catch (error) {
+    say(`A ESP mudou, mas não consegui ler as configurações: ${error.message}`, true);
+  }
+}
+
+function createProfile() {
+  const name = prompt('Nome do jogo:')?.trim();
+  if (!name) return;
+  const bytes = new TextEncoder().encode(name);
+  if (bytes.length > PROFILE_NAME_SIZE) {
+    say(`Use um nome de até ${PROFILE_NAME_SIZE} letras. Acentos contam como duas.`, true);
+  } else if (profiles.names.includes(name)) {
+    say(`Já existe um perfil chamado ${name}.`, true);
+  } else {
+    sendAndReload([COMMAND_CREATE_PROFILE, ...bytes], `Perfil ${name} criado com as configurações atuais.`);
+  }
+}
+
+function selectProfile() {
+  const slot = Number($('profile').value);
+  sendAndReload([COMMAND_SELECT_PROFILE, slot], `Perfil ativo: ${profiles.names[slot]}.`);
+}
+
+function deleteProfile() {
+  const { active, names } = profiles;
+  if (!confirm(`Apagar o perfil ${names[active]}? Não dá para desfazer.`)) return;
+  sendAndReload([COMMAND_DELETE_PROFILE, active], `Perfil ${names[active]} apagado. Ativo: ${names[0]}.`);
+}
+
+async function changeColor(mode, color) {
+  const parts = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
+  if (await send([COMMAND_SET_COLOR, mode, ...parts])) {
+    colors[mode] = color;
+    say(`Cor do modo ${MODES[mode].name} salva.`);
+  }
+  renderColors();
+}
+
+async function resetButtons() {
+  const { mode } = last;
+  if (!confirm(`Voltar todos os botões do modo ${MODES[mode].name} ao padrão?`)) return;
+  if (!(await send([COMMAND_RESET_BUTTONS, mode]))) return;
+  try {
+    buttonMap = parseButtonMap(await statusSource.readValue());
+    renderButtons(last.mode);
+    say('Botões restaurados.');
+  } catch (error) {
+    say(`Os botões voltaram ao padrão, mas não consegui ler o mapa: ${error.message}`, true);
+  }
+}
+
+function parseTiming(view) {
+  if (view.byteLength < TIMING_OFFSET + 4) return null;
+  return {
+    gamepadHz: view.getUint8(16) * 4,
+    wiiHz: view.getUint8(17),
+    delay: view.getUint8(18),
+    delayMax: view.getUint8(19),
+  };
+}
+
+function parseStatus(view) {
+  if (view.byteLength < 16 || view.getUint8(0) !== STATUS_VERSION) {
+    throw new Error('A versão do firmware da ESP não combina com esta página.');
+  }
+  const flags = view.getUint8(2);
+  return {
+    mode: view.getUint8(1),
+    gamepad: (flags & 1) !== 0,
+    wii: (flags & 2) !== 0,
+    syncing: (flags & 4) !== 0,
+    battery: view.getUint8(3),
+    leds: view.getUint8(4),
+    reason: view.getUint8(5),
+    uptime: view.getUint32(6, true),
+    wiiDrops: view.getUint16(10, true),
+    gamepadDrops: view.getUint16(12, true),
+    heapKb: view.getUint16(14, true),
+    timing: parseTiming(view),
+  };
+}
+
+function formatUptime(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  if (hours) return `${hours} h ${minutes} min`;
+  return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+function formatDelay(tenths) {
+  return tenths === DELAY_UNKNOWN ? 'Aperte um botão' : `${(tenths / 10).toLocaleString('pt-BR')} ms`;
+}
+
+function renderTiming(timing) {
+  $('timing').hidden = !timing;
+  if (!timing) return;
+  setValue('button-delay', formatDelay(timing.delay));
+  setValue('button-delay-max', formatDelay(timing.delayMax));
+  setValue('gamepad-rate', `${timing.gamepadHz} por segundo`);
+  setValue('wii-rate', `${timing.wiiHz} por segundo`);
+}
+
+function say(text, isError = false) {
+  $('message').textContent = text;
+  $('message').classList.toggle('error', isError);
+}
+
+function addEvent(text) {
+  const item = document.createElement('li');
+  const time = document.createElement('time');
+  time.textContent = new Date().toLocaleTimeString('pt-BR');
+  item.append(time, text);
+  $('events').prepend(item);
+  while ($('events').children.length > MAX_EVENTS) $('events').lastChild.remove();
+}
+
+function describeChanges(before, now) {
+  if (now.uptime < before.uptime) addEvent('A ESP reiniciou');
+  if (now.mode !== before.mode) addEvent(`Modo: ${MODES[now.mode]?.name ?? now.mode}`);
+  if (now.gamepad !== before.gamepad) addEvent(now.gamepad ? 'Controle conectado' : 'Controle desconectado');
+  if (now.wii !== before.wii) {
+    const code = `0x${now.reason.toString(16).padStart(2, '0')}`;
+    addEvent(now.wii ? 'Wii conectado' : `Wii desconectado (código ${code})`);
+  }
+  if (now.syncing && !before.syncing) addEvent('Esperando o SYNC do Wii');
+}
+
+function setValue(id, text, ok = false) {
+  $(id).textContent = text;
+  $(id).classList.toggle('ok', ok);
+}
+
+function render(status) {
+  modeButtons.forEach((button, mode) => button.setAttribute('aria-pressed', String(mode === status.mode)));
+  setValue('gamepad', status.gamepad ? 'Conectado' : 'Desconectado', status.gamepad);
+  setValue('battery', status.battery === BATTERY_UNKNOWN ? 'Sem leitura' : `${status.battery}%`);
+  setValue('wii', status.wii ? 'Conectado' : status.syncing ? 'Pareando' : 'Desconectado', status.wii);
+  const player = [0, 1, 2, 3].find((led) => status.leds & (1 << led));
+  setValue('player', status.wii && player !== undefined ? String(player + 1) : 'Nenhum');
+  setValue('uptime', formatUptime(status.uptime));
+  setValue('wii-drops', String(status.wiiDrops));
+  setValue('gamepad-drops', String(status.gamepadDrops));
+  setValue('heap', `${status.heapKb} KB`);
+  renderTiming(status.timing);
+  if (status.mode !== last?.mode) renderButtons(status.mode);
+  if (status.syncing) say('Aperte o botão SYNC vermelho do Wii agora.');
+  else if (last?.syncing) say('Conectado à ESP.');
+}
+
+function onStatus(view) {
+  try {
+    const status = parseStatus(view);
+    if (last) describeChanges(last, status);
+    render(status);
+    last = status;
+  } catch (error) {
+    say(error.message, true);
+  }
+}
+
+async function send(bytes) {
+  try {
+    await command.writeValueWithResponse(new Uint8Array(bytes));
+    return true;
+  } catch (error) {
+    say(`A ESP não aceitou o comando: ${error.message}`, true);
+    return false;
+  }
+}
+
+function showConnected(connected) {
+  $('panel').hidden = !connected;
+  $('connect').textContent = connected ? 'Desconectar' : 'Conectar';
+  $('connect').classList.toggle('primary', !connected);
+  $('connect').disabled = false;
+}
+
+function onDisconnected() {
+  command = null;
+  statusSource = null;
+  last = null;
+  buttonMap = null;
+  profiles = null;
+  colors = null;
+  showConnected(false);
+  say('Desconectado da ESP. O controle e o Wii continuam funcionando.');
+}
+
+async function connect() {
+  $('connect').disabled = true;
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    say('Conectando à ESP…');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    command = await service.getCharacteristic(COMMAND);
+    const status = await service.getCharacteristic(STATUS);
+    statusSource = status;
+    $('events').replaceChildren();
+    say('Conectado à ESP.');
+    const first = await status.readValue();
+    readSettings(first);
+    onStatus(first);
+    status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
+    await status.startNotifications();
+    showConnected(true);
+  } catch (error) {
+    if (device?.gatt.connected) device.gatt.disconnect();
+    device = null;
+    showConnected(false);
+    if (error.name === 'NotFoundError') say('Nenhuma ESP escolhida. Confira se ela está ligada e tente de novo.');
+    else say(`Não consegui conectar: ${error.message}`, true);
+  }
+}
+
+$('connect').addEventListener('click', () => (device?.gatt.connected ? device.gatt.disconnect() : connect()));
+$('tilt-step').addEventListener('change', changeTiltStep);
+$('tilt-axis').addEventListener('change', changeTiltAxis);
+$('profile').addEventListener('change', selectProfile);
+$('create-profile').addEventListener('click', createProfile);
+$('delete-profile').addEventListener('click', deleteProfile);
+$('reset-buttons').addEventListener('click', resetButtons);
+$('sync').addEventListener('click', () => {
+  if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);
+});
+
+if (!navigator.bluetooth) {
+  $('connect').disabled = true;
+  say('Este navegador não tem Bluetooth para páginas. Abra no Chrome do Android.', true);
+}
+</script>
+</body>
+</html>

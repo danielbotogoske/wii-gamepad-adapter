@@ -1,8 +1,13 @@
 # Wii Gamepad Adapter
 
+> A fork of [wii-gamepad-adapter](https://github.com/MaxLiebe/wii-gamepad-adapter)
+> by **Max Liebe**, who built the adapter this one stands on. See
+> [Credits](#credits) for what comes from where.
+
 Play the Wii with a modern Bluetooth gamepad. One original ESP32, no wires to
 the console: the gamepad connects to the ESP32, and the ESP32 shows up on the
-Wii as a **Wii Remote with a Classic Controller** plugged in.
+Wii as a **Wii Remote**: held sideways, with a Classic Controller, or with a
+Nunchuk.
 
 - Gamepads: anything [Bluepad32](https://github.com/ricardoquesada/bluepad32)
   supports, over Bluetooth Classic or BLE (DualSense, DualShock 4, Switch Pro,
@@ -12,7 +17,9 @@ Wii as a **Wii Remote with a Classic Controller** plugged in.
 - Both share one BTstack instance on one radio.
 
 Rumble from the Wii drives the gamepad's motors. The Wii's player LEDs show on
-the gamepad's player LEDs (or as a light bar colour).
+the gamepad's player LEDs, if it has them. The light bar shows the mode: blue for
+the sideways remote, green for the Classic Controller, orange for the Nunchuk,
+dimmed while the Wii is not connected.
 
 ## Hardware
 
@@ -24,14 +31,16 @@ C3, C6 and H2 have no Bluetooth Classic radio and cannot talk to a Wii.
 You need ESP-IDF 5.5 or 6.x.
 
 ```bash
-git clone --recursive https://github.com/MaxLiebe/wii-gamepad-adapter.git
+git clone --recursive https://github.com/danielbotogoske/wii-gamepad-adapter.git
 cd wii-gamepad-adapter
+./apply-patches.sh   # Linux, macOS or Git Bash
 idf.py set-target esp32
 idf.py build flash monitor
 ```
 
 Already cloned without `--recursive`? Run
-`git submodule update --init --recursive`.
+`git submodule update --init --recursive`, then `./apply-patches.sh`. It applies
+this fork's changes to the two libraries, which are in `patches/`.
 
 ## First-time pairing
 
@@ -76,22 +85,54 @@ forget all gamepads (and the Wii), then pair again.
 - Gamepad switched off or out of range: the Wii link stays up with all inputs
   released, so the game sees an idle remote until the gamepad is back.
 
+## Modes
+
+Hold **Select/Share + a D-pad direction** for 1 s. The gamepad rumbles, and the
+mode is remembered across reboots. First boot: Classic Controller.
+
+| Shortcut | Mode | Rumbles |
+| --- | --- | --- |
+| Select + left | Wii Remote, held sideways | 1 |
+| Select + up | Wii Remote + Classic Controller | 2 |
+| Select + right | Wii Remote + Nunchuk | 3 |
+
 ## Controls
 
-| Gamepad (position) | Wii |
-| --- | --- |
-| Left / right stick | Classic Controller left / right stick |
-| D-pad | Classic D-pad (and Wii Remote D-pad) |
-| East / South / North / West face buttons | Classic **a / b / x / y** (Nintendo layout, by position) |
-| L1 / R1 | Classic **ZL / ZR** |
-| L2 / R2 | Classic **L / R** (analog where the gamepad has it; click at 85 %) |
-| Select / Start | **− / +** |
-| PS / Home / Guide | **HOME** |
+| Gamepad (position) | Remote (sideways) | Classic Controller | Nunchuk |
+| --- | --- | --- | --- |
+| D-pad | D-pad, turned for sideways play | D-pad | D-pad |
+| Left stick | D-pad | Left stick | Nunchuk stick |
+| Right stick | Pointer | Right stick | Pointer |
+| South / East | 2 / A | b / a | A / B |
+| West / North | 1 / B | y / x | 1 / 2 |
+| L1 / L2 | - | ZL / L | C / Z |
+| R1 / R2 | Shake / B | ZR / R | Shake / B |
+| L3 / R3 | - / center pointer | - | Shake Nunchuk / center pointer |
+| Select / Start / Home | - / + / HOME | - / + / HOME | - / + / HOME |
+| Motion sensors | Tilt and shake | not used | Tilt, shake and pointer |
 
-The Wii Remote's A / B / 1 / 2 / + / − / D-pad are pressed too
-(`ADAPTER_MIRROR_CORE_BUTTONS`), so "Press A" screens and the Wii Menu work
-from the gamepad. Set `ADAPTER_LABEL_LAYOUT 1` in `main/main.c` to map by
-label (Xbox A → Wii a) instead of by position.
+Tilt comes from the gyroscope and accelerometer together, and shakes are
+amplified; a quick wrist movement to and fro sends one full shake, like R1
+(`SHAKE_GAIN`, `TWIST_THRESHOLD` in `main/input_map.c`). Sideways, the tilt
+moves in steps so that it does not flicker: 10 degrees unless the phone panel
+says otherwise.
+The gyroscope pointer is relative and drifts: press R3 to center it. MotionPlus
+is not emulated.
+
+## Phone panel
+
+`web/index.html` shows the mode, connections, gamepad battery and drop counters,
+switches modes and changes what each button does, over Bluetooth LE. There is
+one button map per mode; a change applies at once and is stored in flash. It uses Web Bluetooth: serve it over HTTPS
+and open it in Chrome on Android. Anyone in range can connect to the panel. Set
+`ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
+
+The panel also sets which way the sideways remote tilts: all axes, left and
+right only, or forwards and backwards only. A button can do the same while it
+is held.
+
+Mode, buttons and tilt belong to a profile, and there is room for 8 of them.
+Changes go to the active profile. Light bar colours are shared by all profiles.
 
 ## Buttons on the adapter
 
@@ -109,8 +150,8 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 | Option | Default | |
 | --- | --- | --- |
 | `ADAPTER_ENABLE_BLE` | 1 | BLE gamepads. Scanning only runs while no gamepad is connected. |
-| `ADAPTER_MIRROR_CORE_BUTTONS` | 1 | Also press the matching Wii Remote buttons. |
-| `ADAPTER_LABEL_LAYOUT` | 0 | Map face buttons by label instead of position. |
+| `ADAPTER_DEFAULT_MODE` | Classic | Mode on the very first boot. |
+| `ADAPTER_LABEL_LAYOUT` (`main/button_map.c`) | 0 | Map face buttons by label instead of position. |
 | `ADAPTER_SYNC_GPIO` | 0 | Sync / forget button (BOOT). -1 disables it. |
 
 ## How the sharing works
@@ -141,9 +182,41 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 - If you had an `sdkconfig` from an older build, delete it so
   `sdkconfig.defaults` applies.
 
+## Credits
+
+- [wii-gamepad-adapter](https://github.com/MaxLiebe/wii-gamepad-adapter) by Max
+  Liebe: the original adapter. This fork starts at commit `18d633d` and keeps its
+  history.
+- [WiimoteAnything](https://github.com/MaxLiebe/wiimote-anything): the emulated
+  Wii Remote and its extensions.
+- [Bluepad32](https://github.com/ricardoquesada/bluepad32) by Ricardo Quesada:
+  the gamepads.
+- [BTstack](https://github.com/bluekitchen/btstack) by BlueKitchen: Bluetooth.
+- [Petari](https://github.com/SMGCommunity/Petari) and
+  [Dolphin](https://github.com/dolphin-emu/dolphin): read to learn how games use
+  the remote. No code was taken from them.
+
+What this fork adds:
+
+- Sideways Wii Remote and Nunchuk modes, next to the Classic Controller
+- Tilt, shake and pointer from the gamepad's motion sensors
+- A phone panel with button maps, tilt settings, game profiles and light bar
+  colours
+- Fixes for gamepad connections, and 200 reports a second instead of 100
+
+Most of these changes were written with [Claude Code](https://claude.com/claude-code).
+
 ## License
 
-MIT for this project (see `LICENSE`). Bluepad32 is Apache 2.0. BTstack, which
-Bluepad32 uses, is free for non-commercial use only; read
-[BTstack's license](https://github.com/bluekitchen/btstack/blob/master/LICENSE)
-before you sell anything built on it.
+MIT, as the original: see [`LICENSE`](LICENSE), which must stay with every copy.
+The libraries keep their own licenses, also when only a built firmware is
+shared:
+
+| Library | License | Changed here |
+| --- | --- | --- |
+| WiimoteAnything | [MIT](https://github.com/MaxLiebe/wiimote-anything/blob/main/LICENSE) | yes, `patches/wiimote-anything.patch` |
+| Bluepad32 | [Apache 2.0](https://github.com/ricardoquesada/bluepad32/blob/main/LICENSE) | yes, `patches/bluepad32.patch` |
+| BTstack | [BlueKitchen's own](https://github.com/bluekitchen/btstack/blob/master/LICENSE) | no |
+
+**BTstack is free for personal, non-commercial use only.** Selling an adapter
+with this firmware needs a commercial license from BlueKitchen.
