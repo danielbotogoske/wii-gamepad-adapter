@@ -12,7 +12,9 @@ Wii as a **Wii Remote with a Classic Controller** plugged in.
 - Both share one BTstack instance on one radio.
 
 Rumble from the Wii drives the gamepad's motors. The Wii's player LEDs show on
-the gamepad's player LEDs (or as a light bar colour).
+the gamepad's player LEDs, if it has them. The light bar shows the mode: blue for
+the sideways remote, green for the Classic Controller, orange for the Nunchuk,
+dimmed while the Wii is not connected.
 
 ## Hardware
 
@@ -117,6 +119,13 @@ switches modes and changes what each button does, over Bluetooth LE. There is
 one button map per mode; a change applies at once and is stored in flash. It uses Web Bluetooth: serve it over HTTPS
 and open it in Chrome on Android. Anyone in range can connect to the panel. Set
 `ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
+
+The panel also sets which way the sideways remote tilts: all axes, left and
+right only, or forwards and backwards only. A button can do the same while it
+is held.
+
+Mode, buttons and tilt belong to a profile, and there is room for 8 of them.
+Changes go to the active profile. Light bar colours are shared by all profiles.
 
 ## Buttons on the adapter
 
