@@ -43,9 +43,9 @@
   dt { color: var(--muted); }
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   dd.ok { color: var(--ok); font-weight: 600; }
-  #button-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-  #button-list label { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 8px 6px 16px; }
-  #button-list label + label { border-top: 1px solid var(--line); }
+  .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  .rows label { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 8px 6px 16px; }
+  .rows label + label { border-top: 1px solid var(--line); }
   select { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px;
            min-height: 44px; flex: 0 0 56%; min-width: 0; padding: 6px 10px; }
   select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -72,9 +72,14 @@
     </section>
     <section id="buttons">
       <h2>Botões no modo <span id="buttons-mode"></span></h2>
-      <div id="button-list"></div>
+      <div id="button-list" class="rows"></div>
       <p class="note">Cada mudança vale na hora e fica salva na ESP. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
       <button id="reset-buttons">Restaurar os botões deste modo</button>
+    </section>
+    <section id="motion">
+      <h2>Inclinação</h2>
+      <div class="rows"><label>Tamanho do passo<select id="tilt-step"></select></label></div>
+      <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão.</p>
     </section>
     <section>
       <h2>Conexões</h2>
@@ -120,6 +125,8 @@ const COMMAND_SET_MODE = 1;
 const COMMAND_SYNC = 2;
 const COMMAND_SET_BUTTON = 3;
 const COMMAND_RESET_BUTTONS = 4;
+const COMMAND_SET_TILT_STEP = 5;
+const TILT_STEPS = [0, 5, 10, 15, 20, 30]; // Degrees; 0 moves smoothly.
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
 const TIMING_OFFSET = 16; // Older firmware ends here.
@@ -143,6 +150,7 @@ const MODE_ACTIONS = [
 ];
 const MAP_OFFSET = 20; // One version byte, then modes x buttons.
 const MAP_VERSION = 1;
+const TILT_STEP_OFFSET = MAP_OFFSET + 1 + MODES.length * PAD_BUTTONS.length;
 
 const $ = (id) => document.getElementById(id);
 let device = null;
@@ -196,6 +204,24 @@ async function changeButton(button, action) {
     say(`${PAD_BUTTONS[button]} agora faz: ${ACTIONS[action]}.`);
   }
   renderButtons(last?.mode);
+}
+
+const tiltStepName = (degrees) => (degrees ? `${degrees} graus` : 'Sem passos');
+let tiltStep = null; // null on older firmware
+$('tilt-step').append(...TILT_STEPS.map((degrees) => new Option(tiltStepName(degrees), degrees)));
+
+function renderTiltStep() {
+  $('motion').hidden = tiltStep === null;
+  $('tilt-step').value = tiltStep ?? '';
+}
+
+async function changeTiltStep() {
+  const degrees = Number($('tilt-step').value);
+  if (await send([COMMAND_SET_TILT_STEP, degrees])) {
+    tiltStep = degrees;
+    say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
+  }
+  renderTiltStep();
 }
 
 async function resetButtons() {
@@ -363,6 +389,8 @@ async function connect() {
     say('Conectado à ESP.');
     const first = await status.readValue();
     buttonMap = parseButtonMap(first);
+    tiltStep = first.byteLength > TILT_STEP_OFFSET ? first.getUint8(TILT_STEP_OFFSET) : null;
+    renderTiltStep();
     onStatus(first);
     status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
     await status.startNotifications();
@@ -377,6 +405,7 @@ async function connect() {
 }
 
 $('connect').addEventListener('click', () => (device?.gatt.connected ? device.gatt.disconnect() : connect()));
+$('tilt-step').addEventListener('change', changeTiltStep);
 $('reset-buttons').addEventListener('click', resetButtons);
 $('sync').addEventListener('click', () => {
   if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);
