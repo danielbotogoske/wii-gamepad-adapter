@@ -105,6 +105,13 @@ mode is remembered across reboots. First boot: Classic Controller.
 The gyroscope pointer is relative and drifts: press R3 to center it. MotionPlus
 is not emulated.
 
+## Phone panel
+
+`web/index.html` shows the mode, connections, gamepad battery and drop counters,
+and switches modes over Bluetooth LE. It uses Web Bluetooth: serve it over HTTPS
+and open it in Chrome on Android. Anyone in range can connect to the panel. Set
+`ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
+
 ## Buttons on the adapter
 
 | Action | Effect |
