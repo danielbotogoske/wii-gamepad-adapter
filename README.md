@@ -121,11 +121,20 @@ is not emulated.
 
 ## Phone panel
 
-`web/index.html` shows the mode, connections, gamepad battery and drop counters,
-switches modes and changes what each button does, over Bluetooth LE. There is
-one button map per mode; a change applies at once and is stored in flash. It uses Web Bluetooth: serve it over HTTPS
-and open it in Chrome on Android. Anyone in range can connect to the panel. Set
-`ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
+Set the adapter up from a phone: open
+**<https://danielbotogoske.github.io/wii-adapter-panel/>** in Chrome on Android,
+tap **Conectar** and pick **Wii Adapter**. The page is in Portuguese.
+
+It shows the mode, connections, gamepad battery and drop counters, switches modes
+and changes what each button does. There is one button map per mode; a change
+applies at once and is stored in flash.
+
+- The page talks to the adapter directly, over Bluetooth LE. It sends nothing to
+  a server, and it only reaches an adapter within Bluetooth range.
+- The adapter asks for no password: anyone in range can open the panel and change
+  its settings. Set `ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
+- Its source is `web/index.html`. To host your own copy, serve it over HTTPS,
+  which Web Bluetooth needs.
 
 The panel also sets which way the sideways remote tilts: all axes, left and
 right only, or forwards and backwards only. A button can do the same while it
