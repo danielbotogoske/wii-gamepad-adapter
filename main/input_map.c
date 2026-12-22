@@ -17,6 +17,21 @@
 #define SHAKE_AMPLITUDE_G 2.5f
 #define SHAKE_PERIOD_MS 160
 
+/* Motion sensors. Raise the gains for an even lighter shake. */
+#define SHAKE_GAIN 2.5f
+#define SHAKE_DEADZONE_G 0.12f
+#define SWING_GAIN_G 0.3f    /* g per rad/s of wrist movement */
+#define SWING_DEADZONE 2.0f  /* rad/s: slower turns are just aiming */
+/* To and fro within the window: a shake. It then lasts for the hold time. */
+#define TWIST_THRESHOLD 2.5f /* rad/s */
+#define PUSH_THRESHOLD_G 0.5f
+#define SHAKE_WINDOW_S 0.3f
+#define SHAKE_HOLD_S 0.3f
+#define GRAVITY_SMOOTHING_S 0.4f
+#define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
+#define GRAVITY_TOLERANCE_G 0.3f
+#define GRAVITY_MIN_TRUST 0.05f
+
 /* Camera: 1024 x 768. Edge-to-edge pointing covers about 25 x 20 degrees. */
 #define CAMERA_CENTER_X 512.0f
 #define CAMERA_CENTER_Y 384.0f
@@ -210,23 +225,126 @@ void map_inputs(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *ou
     }
 }
 
-wii_accel_t map_accel(controller_mode_t mode, const uni_gamepad_t *gp)
+static float length(pad_vector_t v)
 {
-    const wii_accel_t idle = {0.0f, 0.0f, 1.0f};
-    /* Gamepad axes: +x right, +y up, +z towards the player. */
-    const float right = gp->accel[0] / UNI_STANDARD_GRAVITY;
-    const float up = gp->accel[1] / UNI_STANDARD_GRAVITY;
-    const float back = gp->accel[2] / UNI_STANDARD_GRAVITY;
-    const bool has_sensor = right != 0.0f || up != 0.0f || back != 0.0f;
+    return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+}
 
-    if (mode == CONTROLLER_MODE_CLASSIC || !has_sensor) {
-        return idle;
+static pad_vector_t scale(pad_vector_t v, float factor)
+{
+    return (pad_vector_t){v.x * factor, v.y * factor, v.z * factor};
+}
+
+static pad_vector_t add(pad_vector_t a, pad_vector_t b)
+{
+    return (pad_vector_t){a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+/* Drops the first `deadzone` of the length, so nothing jumps at its edge. */
+static pad_vector_t beyond(pad_vector_t v, float deadzone)
+{
+    const float size = length(v);
+    return size <= deadzone ? (pad_vector_t){0} : scale(v, (size - deadzone) / size);
+}
+
+static pad_vector_t accel_in_g(const uni_gamepad_t *gp)
+{
+    const pad_vector_t accel = {gp->accel[0], gp->accel[1], gp->accel[2]};
+    return scale(accel, 1.0f / UNI_STANDARD_GRAVITY);
+}
+
+/* True when the axis swings back shortly after swinging the other way. */
+static bool swing_reversed(swing_t *swing, float value, float threshold, float dt_s)
+{
+    swing->since_s += dt_s;
+    if (fabsf(value) < threshold) {
+        return false;
     }
-    if (mode == CONTROLLER_MODE_REMOTE) {
+    const int8_t direction = value > 0.0f ? 1 : -1;
+    const bool reversed = swing->direction == -direction && swing->since_s <= SHAKE_WINDOW_S;
+    swing->direction = direction;
+    swing->since_s = 0.0f;
+    return reversed;
+}
+
+static void detect_shake(motion_t *motion, pad_vector_t turn, pad_vector_t push, float dt_s)
+{
+    const float twists[] = {turn.x, turn.y, turn.z};
+    const float pushes[] = {push.x, push.y, push.z};
+    bool reversed = false;
+    for (int i = 0; i < 3; i++) {
+        reversed |= swing_reversed(&motion->swings[i], twists[i], TWIST_THRESHOLD, dt_s);
+        reversed |= swing_reversed(&motion->swings[i + 3], pushes[i], PUSH_THRESHOLD_G, dt_s);
+    }
+    motion->shake_left_s = reversed ? SHAKE_HOLD_S : fmaxf(motion->shake_left_s - dt_s, 0.0f);
+}
+
+bool motion_is_shaking(const motion_t *motion)
+{
+    return motion->shake_left_s > 0.0f;
+}
+
+bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s)
+{
+    const pad_vector_t accel = accel_in_g(gp);
+    const float size = length(accel);
+    if (size == 0.0f) {
+        memset(motion, 0, sizeof(*motion));
+        return false;
+    }
+    if (!motion->settled) {
+        motion->gravity = scale(accel, 1.0f / size);
+        motion->settled = true;
+    }
+    const pad_vector_t turn = {gp->gyro[0], gp->gyro[1], gp->gyro[2]};
+    if (length(turn) > 0.0f) {
+        motion->has_gyro = true;
+    }
+    /* Turning the gamepad turns gravity the other way: the gyroscope follows
+     * a tilt at once and does not feel shakes. */
+    const pad_vector_t g = motion->gravity;
+    const pad_vector_t rotated = {
+        g.x - (turn.y * g.z - turn.z * g.y) * dt_s,
+        g.y - (turn.z * g.x - turn.x * g.z) * dt_s,
+        g.z - (turn.x * g.y - turn.y * g.x) * dt_s,
+    };
+    /* The accelerometer removes the drift, mostly while it reads plain gravity. */
+    const float trust = clampf(1.0f - fabsf(size - 1.0f) / GRAVITY_TOLERANCE_G, GRAVITY_MIN_TRUST, 1.0f);
+    const float smoothing_s = motion->has_gyro ? GRAVITY_SMOOTHING_S : GRAVITY_SMOOTHING_NO_GYRO_S;
+    const float weight = clampf(trust * dt_s / smoothing_s, 0.0f, 1.0f);
+    const pad_vector_t blended = add(scale(rotated, 1.0f - weight), scale(accel, weight / size));
+    const float blended_size = length(blended);
+    if (blended_size > 0.1f) {
+        motion->gravity = scale(blended, 1.0f / blended_size);
+    }
+    detect_shake(motion, turn, add(accel, scale(motion->gravity, -1.0f)), dt_s);
+    return true;
+}
+
+pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp)
+{
+    const pad_vector_t push = add(accel_in_g(gp), scale(motion->gravity, -1.0f));
+    /* Wrists turn a gamepad around its middle, where the sensor sits and feels
+     * little. A remote is longer: give it what its far end would feel. Roll
+     * is left out, since that is how sideways games steer; only a roll to
+     * and fro counts, as a shake. */
+    const pad_vector_t swing = {-gp->gyro[1], gp->gyro[0], 0.0f};
+    const pad_vector_t shake = add(scale(beyond(push, SHAKE_DEADZONE_G), SHAKE_GAIN),
+                                   scale(beyond(swing, SWING_DEADZONE), SWING_GAIN_G));
+    return add(motion->gravity, shake);
+}
+
+wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel)
+{
+    switch (mode) {
+    case CONTROLLER_MODE_REMOTE:
         /* Sideways: the remote's nose points to the player's left. */
-        return (wii_accel_t){.x = back, .y = right, .z = up};
+        return (wii_accel_t){.x = accel.z, .y = accel.x, .z = accel.y};
+    case CONTROLLER_MODE_NUNCHUK:
+        return (wii_accel_t){.x = -accel.x, .y = accel.z, .z = accel.y};
+    default:
+        return (wii_accel_t){0.0f, 0.0f, 1.0f};
     }
-    return (wii_accel_t){.x = -right, .y = back, .z = up};
 }
 
 float shake_offset_g(int64_t now_ms)
@@ -255,20 +373,19 @@ static float gyro_rate(float rad_per_s)
     return fabsf(rad_per_s) < GYRO_DEADZONE ? 0.0f : rad_per_s;
 }
 
-static void update_roll(pointer_t *pointer, wii_accel_t accel, float dt_s)
+static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
 {
-    const float magnitude = sqrtf(accel.x * accel.x + accel.y * accel.y + accel.z * accel.z);
-    const float across = sqrtf(accel.x * accel.x + accel.z * accel.z);
-    /* Only gravity tells the roll: skip swings, and a remote pointing straight up or down. */
-    if (magnitude < 0.7f || magnitude > 1.3f || across < 0.3f) {
+    const float across = sqrtf(tilt.x * tilt.x + tilt.z * tilt.z);
+    /* A remote pointing straight up or down has no roll. */
+    if (across < 0.3f) {
         return;
     }
-    float delta = atan2f(accel.x, accel.z) - pointer->roll;
+    float delta = atan2f(tilt.x, tilt.z) - pointer->roll;
     delta = remainderf(delta, 2.0f * (float)M_PI);
     pointer->roll += delta * clampf(dt_s / ROLL_SMOOTHING_S, 0.0f, 1.0f);
 }
 
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t accel,
+void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t tilt,
                     float dt_s)
 {
     float x, y;
@@ -284,7 +401,7 @@ void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepa
     }
     pointer->x = clampf(pointer->x, -POINTER_LIMIT, POINTER_LIMIT);
     pointer->y = clampf(pointer->y, -POINTER_LIMIT, POINTER_LIMIT);
-    update_roll(pointer, accel, dt_s);
+    update_roll(pointer, tilt, dt_s);
 }
 
 void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2])

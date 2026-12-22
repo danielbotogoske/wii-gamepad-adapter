@@ -30,6 +30,28 @@ typedef struct {
     float x, y, z;
 } wii_accel_t;
 
+/** Gamepad axes: +x right, +y up, +z towards the player. In g. */
+typedef struct {
+    float x, y, z;
+} pad_vector_t;
+
+/** One sensor axis swinging to and fro. */
+typedef struct {
+    int8_t direction;
+    float since_s;
+} swing_t;
+
+#define MOTION_SWING_AXES 6 /* gyroscope and accelerometer */
+
+/** Tells tilting from shaking. All zero = no sample yet. */
+typedef struct {
+    swing_t swings[MOTION_SWING_AXES];
+    float shake_left_s;
+    pad_vector_t gravity;
+    bool settled;
+    bool has_gyro;
+} motion_t;
+
 /** 10-bit raw accelerometer sample. */
 typedef struct {
     int16_t x, y, z;
@@ -54,15 +76,21 @@ bool mode_shortcut(const uni_gamepad_t *gp, controller_mode_t *out_mode);
 
 void map_inputs(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out);
 
-/** The gamepad's own accelerometer; the idle pose when it has none. */
-wii_accel_t map_accel(controller_mode_t mode, const uni_gamepad_t *gp);
+/** Follows the gamepad's tilt with gyroscope and accelerometer. False when it has no sensors. */
+bool motion_update(motion_t *motion, const uni_gamepad_t *gp, float dt_s);
+/** To-and-fro movement seen just now, wrist twists included. */
+bool motion_is_shaking(const motion_t *motion);
+/** Steady tilt plus an amplified shake, so a small flick is enough. */
+pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp);
+/** Turns a gamepad acceleration into the remote's axes for the way it is held. */
+wii_accel_t map_accel(controller_mode_t mode, pad_vector_t accel);
 /** A shake gesture for a button: what to add to the accelerometer at time t. */
 float shake_offset_g(int64_t now_ms);
 wii_accel_raw_t accel_to_raw(wii_accel_t accel);
 
 void pointer_reset(pointer_t *pointer);
 /** Right stick, plus the gyroscope in Nunchuk mode. */
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t accel,
+void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp, wii_accel_t tilt,
                     float dt_s);
 /** The two ends of the sensor bar as the remote's camera sees them. */
 void pointer_to_dots(const pointer_t *pointer, controller_mode_t mode, ir_dot_t dots[2]);

@@ -123,6 +123,7 @@ static int64_t s_plug_extension_at_ms = -1;
 static int s_mode_pulses_left;
 static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
+static motion_t s_motion;
 static int64_t s_motion_us;
 static int64_t s_combo_since_ms = -1;
 
@@ -351,7 +352,7 @@ static void send_accel(const uni_gamepad_t *gp, wii_accel_t accel)
     const float shake = shake_offset_g(now_ms());
     wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
-    if (s_mode != CONTROLLER_MODE_CLASSIC && (gp->buttons & BUTTON_SHOULDER_R)) {
+    if (s_mode != CONTROLLER_MODE_CLASSIC && ((gp->buttons & BUTTON_SHOULDER_R) || motion_is_shaking(&s_motion))) {
         accel.x += shake;
         accel.z += shake;
     }
@@ -390,11 +391,17 @@ static void update_motion(const uni_gamepad_t *gp)
     if (dt_s > 0.1f) {
         dt_s = 0.1f;
     }
-    const wii_accel_t accel = map_accel(s_mode, gp);
+    wii_accel_t tilt = {0.0f, 0.0f, 1.0f};
+    wii_accel_t accel = tilt;
+    if (motion_update(&s_motion, gp, dt_s)) {
+        tilt = map_accel(s_mode, s_motion.gravity);
+        /* A shake becomes one clean, full gesture, added in send_accel(). */
+        accel = motion_is_shaking(&s_motion) ? tilt : map_accel(s_mode, motion_accel(&s_motion, gp));
+    }
     if (gp->buttons & BUTTON_THUMB_R) {
         pointer_reset(&s_pointer);
     } else {
-        pointer_update(&s_pointer, s_mode, gp, accel, dt_s);
+        pointer_update(&s_pointer, s_mode, gp, tilt, dt_s);
     }
     send_accel(gp, accel);
     send_pointer();

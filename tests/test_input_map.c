@@ -87,20 +87,110 @@ static void test_shortcut(void)
     CHECK(!mode_shortcut(&gp, &mode));
 }
 
+static wii_accel_t sense(controller_mode_t mode, motion_t *motion, const uni_gamepad_t *gp)
+{
+    return motion_update(motion, gp, 0.005f) ? map_accel(mode, motion_accel(motion, gp)) : (wii_accel_t){0, 0, 1};
+}
+
 static void test_accel(void)
 {
     uni_gamepad_t none = {0};
     uni_gamepad_t flat = {.accel = {0, G, 0}};
     uni_gamepad_t right_down = {.accel = {-G, 0, 0}};
-    wii_accel_raw_t raw = accel_to_raw(map_accel(CONTROLLER_MODE_NUNCHUK, &none));
+    motion_t m = {0};
+    wii_accel_raw_t raw = accel_to_raw(sense(CONTROLLER_MODE_NUNCHUK, &m, &none));
     CHECK(raw.x == 0x200 && raw.y == 0x200 && raw.z == 0x26a);
-    raw = accel_to_raw(map_accel(CONTROLLER_MODE_REMOTE, &flat));
+    raw = accel_to_raw(sense(CONTROLLER_MODE_REMOTE, &m, &flat));
     CHECK(raw.x == 0x200 && raw.y == 0x200 && raw.z == 0x26a);
     /* Remote's left side up: +x. */
-    CHECK(NEAR(map_accel(CONTROLLER_MODE_NUNCHUK, &right_down).x, 1.0f));
+    m = (motion_t){0};
+    CHECK(NEAR(sense(CONTROLLER_MODE_NUNCHUK, &m, &right_down).x, 1.0f));
     /* Sideways, steering right lifts the nose (+y is the tail): -y. */
-    CHECK(NEAR(map_accel(CONTROLLER_MODE_REMOTE, &right_down).y, -1.0f));
-    CHECK(NEAR(map_accel(CONTROLLER_MODE_CLASSIC, &right_down).z, 1.0f));
+    CHECK(NEAR(sense(CONTROLLER_MODE_REMOTE, &m, &right_down).y, -1.0f));
+    CHECK(NEAR(sense(CONTROLLER_MODE_CLASSIC, &m, &right_down).z, 1.0f));
+}
+
+/* Rolling to 45 degrees at any speed must read as that tilt, not as a shake. */
+static void test_tilt(bool with_gyro, float turn_s, float tolerance)
+{
+    const float target = (float)M_PI / 4.0f;
+    const float rate = target / turn_s;
+    motion_t m = {0};
+    float worst = 0.0f;
+    for (float t = 0.0f; t < turn_s + 0.5f; t += 0.005f) {
+        const float angle = t < turn_s ? rate * t : target;
+        const float expected = -sinf(angle);
+        uni_gamepad_t gp = {.accel = {-G * sinf(angle), G * cosf(angle), 0}};
+        /* Right side down is a clockwise roll: negative around +z. */
+        gp.gyro[2] = with_gyro && t > 0.0f && t < turn_s ? -rate : 0.0f;
+        worst = fmaxf(worst, fabsf(sense(CONTROLLER_MODE_REMOTE, &m, &gp).y - expected));
+    }
+    if (worst > tolerance) {
+        printf("tilt in %.2f s, gyro %d: off by %.3f g\n", (double)turn_s, with_gyro, (double)worst);
+    }
+    CHECK(worst <= tolerance);
+    CHECK(!motion_is_shaking(&m));
+}
+
+static void test_hand_tremor_is_quiet(void)
+{
+    motion_t m = {0};
+    for (int i = 0; i < 400; i++) {
+        const float wobble = 0.08f * sinf((float)i * 0.3f);
+        uni_gamepad_t gp = {.accel = {G * wobble, G, 0}, .gyro = {0.01f, 0, 0}};
+        CHECK(fabsf(sense(CONTROLLER_MODE_REMOTE, &m, &gp).y) < 0.03f);
+    }
+}
+
+/* Peak distance from 1 g, and what is left of the tilt afterwards. */
+static void test_light_shakes(void)
+{
+    motion_t m = {0};
+    float push_peak = 0.0f, wrist_peak = 0.0f;
+    for (int i = 0; i < 200; i++) {
+        const float wave = sinf(2.0f * (float)M_PI * 5.0f * (float)i * 0.005f);
+        uni_gamepad_t gp = {.accel = {0, G * (1.0f + 0.8f * wave), 0}};
+        push_peak = fmaxf(push_peak, sense(CONTROLLER_MODE_REMOTE, &m, &gp).z - 1.0f);
+    }
+    CHECK(push_peak > 1.6f);
+    CHECK(m.gravity.y > 0.99f);
+    m = (motion_t){0};
+    for (int i = 0; i < 200; i++) {
+        const float t = (float)i * 0.005f;
+        const float turn = 2.0f * (float)M_PI * 5.0f;
+        const float pitch = 0.2f * sinf(turn * t);
+        uni_gamepad_t gp = {.accel = {0, G * cosf(pitch), -G * sinf(pitch)}, .gyro = {0.2f * turn * cosf(turn * t), 0, 0}};
+        wrist_peak = fmaxf(wrist_peak, fabsf(sense(CONTROLLER_MODE_REMOTE, &m, &gp).z - 1.0f));
+    }
+    CHECK(wrist_peak > 1.0f);
+}
+
+/* One-handed wrist twist: only the roll moves. */
+static void test_wrist_twist(float hz, float swing_rad, bool expect_shake)
+{
+    motion_t m = {0};
+    const float turn = 2.0f * (float)M_PI * hz;
+    bool shaken = false;
+    float worst_tilt = 0.0f;
+    for (int i = 0; i < 400; i++) {
+        const float t = (float)i * 0.005f;
+        const float roll = swing_rad * sinf(turn * t);
+        uni_gamepad_t gp = {.accel = {G * sinf(roll), G * cosf(roll), 0}, .gyro = {0, 0, swing_rad * turn * cosf(turn * t)}};
+        CHECK(motion_update(&m, &gp, 0.005f));
+        shaken |= motion_is_shaking(&m);
+        worst_tilt = fmaxf(worst_tilt, fabsf(m.gravity.x - sinf(roll)));
+        if (i > 100) {
+            CHECK(motion_is_shaking(&m) == expect_shake);
+        }
+    }
+    CHECK(shaken == expect_shake);
+    CHECK(worst_tilt < 0.1f);
+    /* Holding still ends it. */
+    uni_gamepad_t still = {.accel = {0, G, 0}};
+    for (int i = 0; i < 80; i++) {
+        motion_update(&m, &still, 0.005f);
+    }
+    CHECK(!motion_is_shaking(&m));
 }
 
 static void test_pointer(void)
@@ -182,6 +272,14 @@ int main(void)
     test_nunchuk();
     test_shortcut();
     test_accel();
+    test_tilt(true, 1.0f, 0.03f);
+    test_tilt(true, 0.2f, 0.05f);
+    test_tilt(false, 1.0f, 0.15f);
+    test_hand_tremor_is_quiet();
+    test_light_shakes();
+    test_wrist_twist(3.0f, 0.35f, true);  /* the shake that games missed */
+    test_wrist_twist(4.0f, 0.15f, true);  /* a light one */
+    test_wrist_twist(0.7f, 0.5f, false);  /* steering left and right */
     test_pointer();
     test_swap_is_announced();
     test_status();
