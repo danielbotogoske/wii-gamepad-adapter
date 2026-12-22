@@ -835,6 +835,12 @@ static void adapter_on_device_disconnected(uni_hid_device_t *d)
     update_scanning();
 }
 
+/* Bluepad32 only fills in the protocol of BLE devices, never BR_EDR. */
+static bool gamepad_is_classic(const uni_hid_device_t *d)
+{
+    return d->conn.protocol != UNI_BT_CONN_PROTOCOL_BLE;
+}
+
 static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
 {
     if (s_pad != NULL && s_pad != d) {
@@ -844,14 +850,14 @@ static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
     s_pad = d;
     s_battery_sent = 0;
     ESP_LOGI(TAG, "Gamepad took %lld ms to connect", (long long)(now_ms() - s_waiting_since_ms));
-    int8_t known = d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR;
+    int8_t known = gamepad_is_classic(d);
     if (s_gamepad_known != known) {
         s_gamepad_known = known;
         settings_save_gamepad_known(s_gamepad_known > 0);
     }
     ESP_LOGI(TAG, "Gamepad ready: %s, %s (%s, %s)", d->name, uni_gamepad_get_model_name(d->controller_type),
-             bd_addr_to_str(d->conn.btaddr), d->conn.protocol == UNI_BT_CONN_PROTOCOL_BLE ? "BLE" : "Classic");
-    if (d->conn.protocol == UNI_BT_CONN_PROTOCOL_BR_EDR) {
+             bd_addr_to_str(d->conn.btaddr), gamepad_is_classic(d) ? "Classic" : "BLE");
+    if (gamepad_is_classic(d)) {
         /* Now that Bluepad32 is done with it: ESP32 master, no sniff, short
          * poll interval, so it shares the radio well with the Wii link. */
         wiimote_btstack_tune_link(d->conn.handle, d->conn.btaddr);
