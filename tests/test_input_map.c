@@ -471,6 +471,27 @@ static void test_pointer(void)
     CHECK(dots[0].visible && dots[1].visible);
 }
 
+static void test_trembling_roll_keeps_the_cursor_still(void)
+{
+    const uni_gamepad_t none = {0};
+    pointer_t p;
+    ir_dot_t before[2], after[2];
+    pointer_reset(&p);
+    p.x = 0.8f;
+    for (int i = 0; i < 2000; i++) {
+        /* Around 20 degrees, where the roll is passed on in full. */
+        const float roll = 0.35f + 0.025f * sinf((float)i * 0.3f);
+        const motion_t m = {.gravity = {sinf(roll), cosf(roll), 0}, .settled = true};
+        pointer_update(&p, CONTROLLER_MODE_NUNCHUK, POINTER_SOURCE_STICK, &none, &m, 0.005f);
+        if (i == 1000) {
+            pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, before);
+        }
+    }
+    pointer_to_dots(&p, CONTROLLER_MODE_NUNCHUK, after);
+    CHECK(memcmp(before, after, sizeof(before)) == 0);
+    CHECK(fabsf(fabsf(p.roll) - 0.35f) < 0.04f);
+}
+
 static void test_pointer_source(void)
 {
     const uni_gamepad_t stick = {.axis_rx = 511};
@@ -660,10 +681,10 @@ static void test_swap_is_announced(void)
 
 static void test_status(void)
 {
-    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 0x0b, 75, 0x21, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0,
+    const uint8_t expected[ADAPTER_STATUS_SIZE] = {1, 2, 0x0b, 75, 1, 0x15, 0x04, 0x03, 0x02, 0x01, 2, 0, 0, 1, 100, 0,
                                                    62, 100, 12, 0xff};
     adapter_status_t a = {.mode = CONTROLLER_MODE_NUNCHUK, .gamepad_connected = true, .wii_connected = true,
-                          .battery_percent = 75, .player_leds = 1, .wii_pauses = 18,
+                          .battery_percent = 75, .player_leds = 1,
                           .pointer_source = POINTER_SOURCE_STICK, .wii_disconnect_reason = 0x15,
                           .uptime_s = 0x01020304, .wii_drops = 2, .gamepad_drops = 256, .free_heap_kb = 100,
                           .gamepad_rate_hz = 248, .wii_rate_hz = 100, .button_delay_us = 1234,
@@ -674,10 +695,15 @@ static void test_status(void)
     CHECK(memcmp(packed, expected, sizeof(packed)) == 0);
     b.uptime_s++;
     b.wii_rate_hz++;
-    b.wii_pauses++;
     CHECK(!adapter_status_differs(&a, &b));
     b.syncing = true;
     CHECK(adapter_status_differs(&a, &b));
+
+    const wii_pauses_t pauses = {.count = 0x0102, .longest_ms = 21, .largest_completion = 8};
+    const uint8_t expected_pauses[ADAPTER_PAUSES_SIZE] = {2, 1, 21, 8};
+    uint8_t packed_pauses[ADAPTER_PAUSES_SIZE];
+    wii_pauses_pack(&pauses, packed_pauses);
+    CHECK(memcmp(packed_pauses, expected_pauses, sizeof(packed_pauses)) == 0);
 }
 
 int main(void)
@@ -714,6 +740,7 @@ int main(void)
     test_wrist_twist(0.7f, 0.5f, false);  /* steering left and right */
     test_pointer();
     test_pointer_source();
+    test_trembling_roll_keeps_the_cursor_still();
     test_leaning_back();
     test_slow_aim_and_bias();
     test_report_timing();

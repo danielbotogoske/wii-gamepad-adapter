@@ -83,6 +83,7 @@
 #define REST_AFTER_S 1.0f
 #define REST_SMOOTHING_S 0.5f
 #define ROLL_SMOOTHING_S 0.1f
+#define ROLL_PLAY 0.035f /* 2 degrees */
 
 static float clampf(float value, float lo, float hi)
 {
@@ -536,7 +537,9 @@ static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
     }
     float delta = atan2f(tilt.x, tilt.z) - pointer->roll;
     delta = remainderf(delta, 2.0f * (float)M_PI);
-    pointer->roll += delta * clampf(dt_s / ROLL_SMOOTHING_S, 0.0f, 1.0f);
+    /* A hand never holds quite still: the cursor should. */
+    const float turned = copysignf(fmaxf(fabsf(delta) - ROLL_PLAY, 0.0f), delta);
+    pointer->roll += turned * clampf(dt_s / ROLL_SMOOTHING_S, 0.0f, 1.0f);
 }
 
 pointer_source_t pointer_source_switched(pointer_source_t source)
