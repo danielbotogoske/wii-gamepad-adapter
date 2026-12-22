@@ -43,6 +43,7 @@
   dt { color: var(--muted); }
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   dd.ok { color: var(--ok); font-weight: 600; }
+  .note { margin-top: 8px; color: var(--muted); font-size: .875rem; }
   #events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   #events li { display: flex; gap: 12px; }
   time { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -71,6 +72,16 @@
         <div><dt>Jogador</dt><dd id="player"></dd></div>
       </dl>
     </section>
+    <section id="timing">
+      <h2>Atraso e fluidez</h2>
+      <dl>
+        <div><dt>Atraso dos botões na ESP</dt><dd id="button-delay"></dd></div>
+        <div><dt>Pior atraso recente</dt><dd id="button-delay-max"></dd></div>
+        <div><dt>Leituras do controle</dt><dd id="gamepad-rate"></dd></div>
+        <div><dt>Envios ao Wii</dt><dd id="wii-rate"></dd></div>
+      </dl>
+      <p class="note">Não inclui o atraso do Bluetooth, do jogo e da TV. Feche o painel para jogar: ele usa o mesmo rádio.</p>
+    </section>
     <section>
       <h2>ESP</h2>
       <dl>
@@ -95,6 +106,8 @@ const STATUS_VERSION = 1;
 const COMMAND_SET_MODE = 1;
 const COMMAND_SYNC = 2;
 const BATTERY_UNKNOWN = 0xff;
+const DELAY_UNKNOWN = 0xff;
+const TIMING_OFFSET = 16; // Older firmware ends here.
 const MAX_EVENTS = 30;
 const MODES = [
   { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
@@ -116,6 +129,16 @@ const modeButtons = MODES.map(({ name, hint }, mode) => {
   return button;
 });
 
+function parseTiming(view) {
+  if (view.byteLength < TIMING_OFFSET + 4) return null;
+  return {
+    gamepadHz: view.getUint8(16) * 4,
+    wiiHz: view.getUint8(17),
+    delay: view.getUint8(18),
+    delayMax: view.getUint8(19),
+  };
+}
+
 function parseStatus(view) {
   if (view.byteLength < 16 || view.getUint8(0) !== STATUS_VERSION) {
     throw new Error('A versão do firmware da ESP não combina com esta página.');
@@ -133,6 +156,7 @@ function parseStatus(view) {
     wiiDrops: view.getUint16(10, true),
     gamepadDrops: view.getUint16(12, true),
     heapKb: view.getUint16(14, true),
+    timing: parseTiming(view),
   };
 }
 
@@ -141,6 +165,19 @@ function formatUptime(seconds) {
   const minutes = Math.floor(seconds / 60) % 60;
   if (hours) return `${hours} h ${minutes} min`;
   return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+function formatDelay(tenths) {
+  return tenths === DELAY_UNKNOWN ? 'Aperte um botão' : `${(tenths / 10).toLocaleString('pt-BR')} ms`;
+}
+
+function renderTiming(timing) {
+  $('timing').hidden = !timing;
+  if (!timing) return;
+  setValue('button-delay', formatDelay(timing.delay));
+  setValue('button-delay-max', formatDelay(timing.delayMax));
+  setValue('gamepad-rate', `${timing.gamepadHz} por segundo`);
+  setValue('wii-rate', `${timing.wiiHz} por segundo`);
 }
 
 function say(text, isError = false) {
@@ -184,6 +221,7 @@ function render(status) {
   setValue('wii-drops', String(status.wiiDrops));
   setValue('gamepad-drops', String(status.gamepadDrops));
   setValue('heap', `${status.heapKb} KB`);
+  renderTiming(status.timing);
   if (status.syncing) say('Aperte o botão SYNC vermelho do Wii agora.');
   else if (last?.syncing) say('Conectado à ESP.');
 }
