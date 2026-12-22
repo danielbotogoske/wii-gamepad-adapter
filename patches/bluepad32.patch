@@ -1,5 +1,5 @@
 diff --git a/src/components/bluepad32/bt/uni_bt_bredr.c b/src/components/bluepad32/bt/uni_bt_bredr.c
-index a2c1262..8319417 100644
+index a2c1262..a939999 100644
 --- a/src/components/bluepad32/bt/uni_bt_bredr.c
 +++ b/src/components/bluepad32/bt/uni_bt_bredr.c
 @@ -205,6 +205,9 @@ static void process_fsm_device_discovered(uni_hid_device_t* d) {
@@ -12,3 +12,61 @@ index a2c1262..8319417 100644
      btstack_run_loop_set_timer(&d->inquiry_remote_name_timer, INQUIRY_REMOTE_NAME_TIMEOUT_MS);
      btstack_run_loop_set_timer_context(&d->inquiry_remote_name_timer, d);
      btstack_run_loop_set_timer_handler(&d->inquiry_remote_name_timer, &inquiry_remote_name_timeout_callback);
+@@ -614,6 +617,13 @@ void uni_bt_bredr_on_hci_connection_request(uint16_t channel, const uint8_t* pac
+     uint32_t cod = hci_event_connection_request_get_class_of_device(packet);
+ 
+     uni_hid_device_t* d = uni_hid_device_get_instance_for_address(event_addr);
++    if (d != NULL && !uni_hid_device_is_incoming(d) && d->conn.handle == UNI_BT_CONN_HANDLE_INVALID) {
++        // The gamepad calls us while we are still trying to call it. Start over with its call:
++        // the timeout of our own attempt would otherwise cut the new connection off.
++        logi("Dropping our own attempt to connect to %s\n", bd_addr_to_str(event_addr));
++        uni_hid_device_delete(d);
++        d = NULL;
++    }
+     if (d == NULL) {
+         d = uni_hid_device_create(event_addr);
+         if (d == NULL) {
+diff --git a/src/components/bluepad32/bt/uni_bt_sdp.c b/src/components/bluepad32/bt/uni_bt_sdp.c
+index aba5941..9720cd8 100644
+--- a/src/components/bluepad32/bt/uni_bt_sdp.c
++++ b/src/components/bluepad32/bt/uni_bt_sdp.c
+@@ -91,6 +91,16 @@ static btstack_timer_source_t sdp_query_timer;
+ 
+ static void sdp_query_timeout(btstack_timer_source_t* ts);
+ 
++// The SDP client can still be busy with the query of an attempt that was given up.
++#define SDP_BUSY_RETRY_MS 50
++static btstack_timer_source_t sdp_busy_timer;
++
++static void sdp_busy_retry(btstack_timer_source_t* ts) {
++    uni_hid_device_t* d = btstack_run_loop_get_timer_context(ts);
++    if (d == sdp_device)
++        uni_bt_sdp_query_start_vid_pid(d);
++}
++
+ // SDP Server
+ static uint8_t device_id_sdp_service_buffer[100];
+ 
+@@ -406,6 +416,7 @@ void uni_bt_sdp_query_abort(uni_hid_device_t* d) {
+     // sdp_device == d prevents d2's teardown from cancelling d1's active SDP query.
+     if (d != NULL && sdp_device == d) {
+         btstack_run_loop_remove_timer(&sdp_query_timer);
++        btstack_run_loop_remove_timer(&sdp_busy_timer);
+         sdp_device = NULL;
+     }
+ }
+@@ -414,6 +425,14 @@ void uni_bt_sdp_query_start_vid_pid(uni_hid_device_t* d) {
+     logi("Starting SDP VID/PID query for %s\n", bd_addr_to_str(d->conn.btaddr));
+ 
+     uni_bt_conn_set_state(&d->conn, UNI_BT_CONN_STATE_SDP_VENDOR_REQUESTED);
++    if (!sdp_client_ready()) {
++        logi("SDP client is busy, trying again soon\n");
++        btstack_run_loop_set_timer_context(&sdp_busy_timer, d);
++        btstack_run_loop_set_timer_handler(&sdp_busy_timer, &sdp_busy_retry);
++        btstack_run_loop_set_timer(&sdp_busy_timer, SDP_BUSY_RETRY_MS);
++        btstack_run_loop_add_timer(&sdp_busy_timer);
++        return;
++    }
+     uint8_t status = sdp_client_query_uuid16(&uni_handle_sdp_pid_query_result, d->conn.btaddr,
+                                              BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION);
+     if (status != 0) {
