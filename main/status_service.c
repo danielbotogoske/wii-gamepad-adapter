@@ -190,7 +190,8 @@ void status_service_init(const status_service_callbacks_t *callbacks)
 void status_service_tick(int64_t now_ms)
 {
     adapter_status_t status;
-    uint8_t packed[ADAPTER_STATUS_SIZE];
+    uint8_t packed[ADAPTER_STATUS_SIZE + ADAPTER_PAUSES_SIZE];
+    uint16_t size = ADAPTER_STATUS_SIZE;
     if (s_subscriber == HCI_CON_HANDLE_INVALID) {
         return;
     }
@@ -199,8 +200,15 @@ void status_service_tick(int64_t now_ms)
         return;
     }
     adapter_status_pack(&status, packed);
+    /* A notification has a header of 3 bytes. */
+    if (att_server_get_mtu(s_subscriber) >= sizeof(packed) + 3) {
+        wii_pauses_t pauses;
+        s_callbacks.get_pauses(&pauses);
+        wii_pauses_pack(&pauses, packed + ADAPTER_STATUS_SIZE);
+        size = sizeof(packed);
+    }
     /* Busy: the next tick tries again. */
-    if (att_server_notify(s_subscriber, STATUS_HANDLE, packed, sizeof(packed)) == ERROR_CODE_SUCCESS) {
+    if (att_server_notify(s_subscriber, STATUS_HANDLE, packed, size) == ERROR_CODE_SUCCESS) {
         s_sent = status;
         s_sent_ms = now_ms;
     }

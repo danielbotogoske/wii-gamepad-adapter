@@ -1,8 +1,8 @@
 diff --git a/include/wiimote.h b/include/wiimote.h
-index 4a1495f..6b8e18e 100644
+index 4a1495f..56a8713 100644
 --- a/include/wiimote.h
 +++ b/include/wiimote.h
-@@ -135,6 +135,23 @@ esp_err_t wiimote_forget_host(void);
+@@ -135,6 +135,25 @@ esp_err_t wiimote_forget_host(void);
   * setters, e.g. once per gamepad report. Thread-safe.
   */
  void wiimote_send_now(void);
@@ -13,21 +13,23 @@ index 4a1495f..6b8e18e 100644
 +    uint32_t button_changes;      /**< Button changes among them. */
 +    uint32_t button_delay_us;     /**< From wiimote_set_button() to sending, summed. */
 +    uint32_t button_delay_max_us;
-+    uint32_t pauses;              /**< Times the console got nothing for a whole 60 Hz frame. */
++    uint32_t pauses;              /**< Times nothing was sent for a whole 60 Hz frame. */
++    uint32_t longest_pause_us;    /**< Between two reports. */
++    uint32_t largest_completion;  /**< Packets the controller reported as delivered at once. */
 +} wiimote_stats_t;
 +
 +void wiimote_take_stats(wiimote_stats_t *out);
 +/** Input reports sent since power-on: the clock by which games see movement. */
 +uint32_t wiimote_reports_sent(void);
 +
-+/** How often to report, and how many reports may wait for the radio at once.
-+ * Applies at once. Thread-safe; call after wiimote_init(). */
++/** How often to report, and how many reports may wait for the radio at once
++ * (0 = as many as the controller takes). Applies at once. Thread-safe; call after wiimote_init(). */
 +void wiimote_set_report_timing(uint8_t period_ms, uint8_t queue);
  /** The ESP32 is master of the console link (BTstack; false when unknown). */
  bool wiimote_link_is_master(void);
  /**
 diff --git a/src/wiimote.c b/src/wiimote.c
-index 3603725..b793292 100644
+index 3603725..e333e18 100644
 --- a/src/wiimote.c
 +++ b/src/wiimote.c
 @@ -16,6 +16,8 @@
@@ -68,7 +70,7 @@ index 3603725..b793292 100644
      if (up && s_cb.connected) {
          s_cb.connected(s_cb.user);
      }
-@@ -214,6 +224,58 @@ uint8_t wiimote_current_battery(void)
+@@ -214,6 +224,71 @@ uint8_t wiimote_current_battery(void)
      return level;
  }
  
@@ -79,8 +81,12 @@ index 3603725..b793292 100644
 +    s_stats.reports++;
 +    s_reports_sent++;
 +    /* Without continuous reporting, silence only means that nothing changed. */
-+    if (s_report_us != 0 && s_proto->continuous && now_us - s_report_us > FRAME_US) {
-+        s_stats.pauses++;
++    if (s_report_us != 0 && s_proto->continuous) {
++        const uint32_t pause_us = (uint32_t)(now_us - s_report_us);
++        s_stats.pauses += pause_us > FRAME_US;
++        if (pause_us > s_stats.longest_pause_us) {
++            s_stats.longest_pause_us = pause_us;
++        }
 +    }
 +    s_report_us = now_us;
 +    if (s_button_us != 0) {
@@ -91,6 +97,15 @@ index 3603725..b793292 100644
 +        if (delay > s_stats.button_delay_max_us) {
 +            s_stats.button_delay_max_us = delay;
 +        }
++    }
++    wiimote_unlock();
++}
++
++void wiimote_note_completed(uint32_t packets)
++{
++    wiimote_lock();
++    if (packets > s_stats.largest_completion) {
++        s_stats.largest_completion = packets;
 +    }
 +    wiimote_unlock();
 +}
@@ -127,7 +142,7 @@ index 3603725..b793292 100644
  void wiimote_note_leds(uint8_t mask)
  {
      s_leds = mask;
-@@ -422,6 +484,9 @@ esp_err_t wiimote_set_button(wiimote_button_t button, bool pressed)
+@@ -422,6 +497,9 @@ esp_err_t wiimote_set_button(wiimote_button_t button, bool pressed)
      }
      wiimote_lock();
      wiimote_proto_set_button(s_proto, button, pressed);
@@ -138,7 +153,7 @@ index 3603725..b793292 100644
      return ESP_OK;
  }
 diff --git a/src/wiimote_bt_btstack.inc b/src/wiimote_bt_btstack.inc
-index 585b9a8..ad5f692 100644
+index 585b9a8..14acafd 100644
 --- a/src/wiimote_bt_btstack.inc
 +++ b/src/wiimote_bt_btstack.inc
 @@ -60,7 +60,6 @@ static const char *TAG = "wiimote_bt";
@@ -178,7 +193,7 @@ index 585b9a8..ad5f692 100644
      btstack_run_loop_add_timer(&s_report_timer);
  }
  
-@@ -695,6 +696,23 @@ static void note_outputs(uint8_t leds, bool rumble)
+@@ -695,6 +696,24 @@ static void note_outputs(uint8_t leds, bool rumble)
      }
  }
  
@@ -187,11 +202,12 @@ index 585b9a8..ad5f692 100644
 +static bool console_is_behind(void)
 +{
 +    const hci_connection_t *link = hci_connection_for_handle(s_link_handle);
-+    if (link == NULL || link->num_packets_sent < wiimote_report_queue()) {
++    const uint8_t queue = wiimote_report_queue();
++    if (queue == 0 || link == NULL || link->num_packets_sent < queue) {
 +        return false;
 +    }
 +    /* A button press may go one further. */
-+    const bool room_for_button = link->num_packets_sent == wiimote_report_queue();
++    const bool room_for_button = link->num_packets_sent == queue;
 +    wiimote_lock();
 +    const wiimote_proto_t *proto = wiimote_state();
 +    const bool only_input = proto->q_count == 0 && !proto->read.active && !(proto->urgent && room_for_button);
@@ -202,7 +218,7 @@ index 585b9a8..ad5f692 100644
  static void flush_reports(void)
  {
      uint8_t pkt[32];
-@@ -728,13 +746,17 @@ static void flush_reports(void)
+@@ -728,13 +747,17 @@ static void flush_reports(void)
          bool more_queued;
          wiimote_proto_t *proto;
  
@@ -223,7 +239,7 @@ index 585b9a8..ad5f692 100644
               * keeps the console link from monopolising the radio. */
              if (more_queued) {
                  l2cap_request_can_send_now_event(s_cid_interrupt);
-@@ -754,6 +776,9 @@ static void flush_reports(void)
+@@ -754,6 +777,9 @@ static void flush_reports(void)
              break;
          }
          l2cap_send(s_cid_interrupt, pkt, (uint16_t)n);
@@ -233,18 +249,36 @@ index 585b9a8..ad5f692 100644
      }
  
      if (have_outputs) {
+@@ -1194,6 +1220,15 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+         break;
+     }
+ 
++    case HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS:
++        for (int i = 0; i < packet[2]; i++) {
++            const uint8_t *entry = packet + 3 + 4 * i;
++            if (s_link_claimed && (little_endian_read_16(entry, 0) & 0x0fff) == s_link_handle) {
++                wiimote_note_completed(little_endian_read_16(entry, 2));
++            }
++        }
++        break;
++
+     case HCI_EVENT_QOS_SETUP_COMPLETE: {
+         if (size < 23) {
+             break;
 diff --git a/src/wiimote_internal.h b/src/wiimote_internal.h
-index 67dad66..ce24f82 100644
+index 67dad66..7707671 100644
 --- a/src/wiimote_internal.h
 +++ b/src/wiimote_internal.h
-@@ -19,6 +19,11 @@ bool wiimote_ready(void);
+@@ -19,6 +19,13 @@ bool wiimote_ready(void);
  void wiimote_set_connected(bool up);
  bool wiimote_connected_flag(void);
  uint8_t wiimote_current_battery(void);
 +/** Backend: an input report went out. */
 +void wiimote_note_report_sent(void);
-+/** Reports that may wait for the radio. More only means older input. */
-+#define WIIMOTE_REPORT_QUEUE 2
++/** The controller reports a batch of packets as delivered only about 20 ms after
++ * the last one, so waiting for that stops the reports for longer than a frame. */
++#define WIIMOTE_REPORT_QUEUE 0
++void wiimote_note_completed(uint32_t packets);
 +uint8_t wiimote_report_queue(void);
  void wiimote_note_leds(uint8_t mask);
  void wiimote_note_rumble(bool on);
@@ -355,19 +389,21 @@ index cb707e0..3eb538a 100644
      uint8_t last_payload_len;
      bool have_last_payload;
 diff --git a/tests/test_btstack_backend.c b/tests/test_btstack_backend.c
-index 90bbf41..5a6230c 100644
+index 90bbf41..5ff72c9 100644
 --- a/tests/test_btstack_backend.c
 +++ b/tests/test_btstack_backend.c
-@@ -39,6 +39,8 @@ bool wiimote_ready(void) { return true; }
+@@ -39,6 +39,10 @@ bool wiimote_ready(void) { return true; }
  bool wiimote_connected_flag(void) { return g_connected; }
  uint8_t wiimote_current_battery(void) { return 0xc0; }
  void wiimote_note_leds(uint8_t mask) { g_leds_seen = mask; }
 +void wiimote_note_report_sent(void) {}
-+uint8_t wiimote_report_queue(void) { return WIIMOTE_REPORT_QUEUE; }
++static uint8_t g_queue = 2;
++uint8_t wiimote_report_queue(void) { return g_queue; }
++void wiimote_note_completed(uint32_t packets) { (void)packets; }
  void wiimote_note_rumble(bool on) { (void)on; }
  void wiimote_note_sync_ended(void) { g_sync_ended++; }
  void wiimote_set_connected(bool up)
-@@ -170,6 +172,8 @@ uint8_t l2cap_disconnect(uint16_t cid) { (void)cid; return 0; }
+@@ -170,6 +174,8 @@ uint8_t l2cap_disconnect(uint16_t cid) { (void)cid; return 0; }
  static bool g_can_send = true;
  bool l2cap_can_send_packet_now(uint16_t cid) { (void)cid; return g_can_send; }
  static int g_can_send_requests;
@@ -376,12 +412,12 @@ index 90bbf41..5a6230c 100644
  uint8_t l2cap_request_can_send_now_event(uint16_t cid) { (void)cid; g_can_send_requests++; return 0; }
  static uint8_t g_sent[64][32];
  static uint16_t g_sent_cid[64];
-@@ -525,6 +529,31 @@ static void test_wii_sync_and_hid(void)
+@@ -525,6 +531,39 @@ static void test_wii_sync_and_hid(void)
          CHECK(find_sent(0x32) >= 0);
      }
  
 +    /* While the radio is behind, input waits here; replies do not. */
-+    g_link.num_packets_sent = WIIMOTE_REPORT_QUEUE;
++    g_link.num_packets_sent = g_queue;
 +    g_sent_count = 0;
 +    {
 +        const uint8_t status[] = {0xa2, 0x15, 0x00};
@@ -395,6 +431,14 @@ index 90bbf41..5a6230c 100644
 +        CHECK(g_sent_count == 0);
 +        l2cap_data(0x42, status, sizeof(status));
 +        CHECK(find_sent(0x20) >= 0);
++        /* Without a limit it keeps its pace. */
++        g_queue = 0;
++        g_sent_count = 0;
++        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, true);
++        flush_reports();
++        CHECK(g_sent_count == 1);
++        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, false);
++        g_queue = 2;
 +    }
 +    g_link.num_packets_sent = 0;
 +    g_sent_count = 0;
