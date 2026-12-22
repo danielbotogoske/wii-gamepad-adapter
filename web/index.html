@@ -49,6 +49,10 @@
   select { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px;
            min-height: 44px; flex: 0 0 56%; min-width: 0; padding: 6px 10px; }
   select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .rows input[type="color"] { flex: 0 0 72px; height: 44px; padding: 4px; background: var(--page);
+                              border: 1px solid var(--line); border-radius: 8px; }
+  .rows input[type="color"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   #reset-buttons { width: 100%; margin-top: 12px; }
   .note { margin-top: 8px; color: var(--muted); font-size: .875rem; }
   #events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -66,9 +70,23 @@
   <p id="message" role="status">Ligue a ESP, ative o Bluetooth do celular e toque em Conectar.</p>
 
   <div id="panel" hidden style="display:grid;gap:24px">
+    <section id="profiles">
+      <h2>Perfil do jogo</h2>
+      <div class="rows"><label>Perfil ativo<select id="profile"></select></label></div>
+      <p class="note">O perfil guarda o modo, os botões e a inclinação. O que você mudar fica salvo no perfil ativo.</p>
+      <div class="actions">
+        <button id="create-profile">Novo perfil</button>
+        <button id="delete-profile">Apagar</button>
+      </div>
+    </section>
     <section>
       <h2>Modo do controle</h2>
       <div id="modes"></div>
+    </section>
+    <section id="colors">
+      <h2>Cor da barra de luz</h2>
+      <div id="color-list" class="rows"></div>
+      <p class="note">Vale para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.</p>
     </section>
     <section id="buttons">
       <h2>Botões no modo <span id="buttons-mode"></span></h2>
@@ -129,6 +147,10 @@ const COMMAND_SET_BUTTON = 3;
 const COMMAND_RESET_BUTTONS = 4;
 const COMMAND_SET_TILT_STEP = 5;
 const COMMAND_SET_TILT_AXIS = 6;
+const COMMAND_CREATE_PROFILE = 7;
+const COMMAND_SELECT_PROFILE = 8;
+const COMMAND_DELETE_PROFILE = 9;
+const COMMAND_SET_COLOR = 10;
 const TILT_STEPS = [0, 5, 10, 15, 20, 30]; // Degrees; 0 moves smoothly.
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
@@ -158,6 +180,8 @@ const MAP_OFFSET = 20; // One version byte, then modes x buttons.
 const MAP_VERSION = 1;
 const TILT_STEP_OFFSET = MAP_OFFSET + 1 + MODES.length * PAD_BUTTONS.length;
 const TILT_AXIS_OFFSET = TILT_STEP_OFFSET + 1;
+const PROFILES_OFFSET = TILT_AXIS_OFFSET + 1; // Active slot, number of slots, names.
+const PROFILE_NAME_SIZE = 18; // UTF-8 bytes, see main/profile.h.
 
 const $ = (id) => document.getElementById(id);
 let device = null;
@@ -247,6 +271,114 @@ async function changeTiltAxis() {
     say(`Eixos da inclinação: ${TILT_AXES[axis].toLowerCase()}.`);
   }
   renderTiltAxis();
+}
+
+let profiles = null; // { active, names } with '' for a free slot, or null on older firmware
+let colors = null; // likewise: [mode] -> '#rrggbb'
+
+const colorInputs = MODES.map(({ name }, mode) => {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.addEventListener('change', () => changeColor(mode, input.value));
+  label.append(name, input);
+  $('color-list').append(label);
+  return input;
+});
+
+function parseProfiles(view) {
+  if (view.byteLength < PROFILES_OFFSET + 2) return null;
+  const decoder = new TextDecoder();
+  const names = Array.from({ length: view.getUint8(PROFILES_OFFSET + 1) }, (_, slot) => {
+    const start = view.byteOffset + PROFILES_OFFSET + 2 + slot * PROFILE_NAME_SIZE;
+    return decoder.decode(new Uint8Array(view.buffer, start, PROFILE_NAME_SIZE)).replace(/\0+$/, '');
+  });
+  return { active: view.getUint8(PROFILES_OFFSET), names };
+}
+
+function parseColors(view) {
+  if (!profiles) return null;
+  const offset = PROFILES_OFFSET + 2 + profiles.names.length * PROFILE_NAME_SIZE;
+  if (view.byteLength < offset + MODES.length * 3) return null;
+  return MODES.map((_, mode) => `#${[0, 1, 2]
+    .map((part) => view.getUint8(offset + mode * 3 + part).toString(16).padStart(2, '0')).join('')}`);
+}
+
+function renderProfiles() {
+  $('profiles').hidden = !profiles;
+  if (!profiles) return;
+  $('profile').replaceChildren(...profiles.names.flatMap((name, slot) => (name ? [new Option(name, slot)] : [])));
+  $('profile').value = profiles.active;
+  $('delete-profile').disabled = profiles.active === 0;
+  $('create-profile').disabled = profiles.names.every(Boolean);
+}
+
+function renderColors() {
+  $('colors').hidden = !colors;
+  colors?.forEach((color, mode) => { colorInputs[mode].value = color; });
+}
+
+function readSettings(view) {
+  buttonMap = parseButtonMap(view);
+  tiltStep = view.byteLength > TILT_STEP_OFFSET ? view.getUint8(TILT_STEP_OFFSET) : null;
+  tiltAxis = view.byteLength > TILT_AXIS_OFFSET ? view.getUint8(TILT_AXIS_OFFSET) : null;
+  profiles = parseProfiles(view);
+  colors = parseColors(view);
+  buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
+  renderTiltStep();
+  renderTiltAxis();
+  renderProfiles();
+  renderColors();
+}
+
+// Sends a command that changes many settings at once, then shows what the ESP has now.
+async function sendAndReload(bytes, message) {
+  if (!(await send(bytes))) {
+    renderProfiles();
+    return;
+  }
+  try {
+    const view = await statusSource.readValue();
+    readSettings(view);
+    onStatus(view);
+    renderButtons(last.mode);
+    say(message);
+  } catch (error) {
+    say(`A ESP mudou, mas não consegui ler as configurações: ${error.message}`, true);
+  }
+}
+
+function createProfile() {
+  const name = prompt('Nome do jogo:')?.trim();
+  if (!name) return;
+  const bytes = new TextEncoder().encode(name);
+  if (bytes.length > PROFILE_NAME_SIZE) {
+    say(`Use um nome de até ${PROFILE_NAME_SIZE} letras. Acentos contam como duas.`, true);
+  } else if (profiles.names.includes(name)) {
+    say(`Já existe um perfil chamado ${name}.`, true);
+  } else {
+    sendAndReload([COMMAND_CREATE_PROFILE, ...bytes], `Perfil ${name} criado com as configurações atuais.`);
+  }
+}
+
+function selectProfile() {
+  const slot = Number($('profile').value);
+  sendAndReload([COMMAND_SELECT_PROFILE, slot], `Perfil ativo: ${profiles.names[slot]}.`);
+}
+
+function deleteProfile() {
+  const { active, names } = profiles;
+  if (!confirm(`Apagar o perfil ${names[active]}? Não dá para desfazer.`)) return;
+  sendAndReload([COMMAND_DELETE_PROFILE, active], `Perfil ${names[active]} apagado. Ativo: ${names[0]}.`);
+}
+
+async function changeColor(mode, color) {
+  const parts = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
+  if (await send([COMMAND_SET_COLOR, mode, ...parts])) {
+    colors[mode] = color;
+    say(`Cor do modo ${MODES[mode].name} salva.`);
+  }
+  renderColors();
 }
 
 async function resetButtons() {
@@ -393,6 +525,8 @@ function onDisconnected() {
   statusSource = null;
   last = null;
   buttonMap = null;
+  profiles = null;
+  colors = null;
   showConnected(false);
   say('Desconectado da ESP. O controle e o Wii continuam funcionando.');
 }
@@ -413,12 +547,7 @@ async function connect() {
     $('events').replaceChildren();
     say('Conectado à ESP.');
     const first = await status.readValue();
-    buttonMap = parseButtonMap(first);
-    tiltStep = first.byteLength > TILT_STEP_OFFSET ? first.getUint8(TILT_STEP_OFFSET) : null;
-    tiltAxis = first.byteLength > TILT_AXIS_OFFSET ? first.getUint8(TILT_AXIS_OFFSET) : null;
-    buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
-    renderTiltStep();
-    renderTiltAxis();
+    readSettings(first);
     onStatus(first);
     status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
     await status.startNotifications();
@@ -435,6 +564,9 @@ async function connect() {
 $('connect').addEventListener('click', () => (device?.gatt.connected ? device.gatt.disconnect() : connect()));
 $('tilt-step').addEventListener('change', changeTiltStep);
 $('tilt-axis').addEventListener('change', changeTiltAxis);
+$('profile').addEventListener('change', selectProfile);
+$('create-profile').addEventListener('click', createProfile);
+$('delete-profile').addEventListener('click', deleteProfile);
 $('reset-buttons').addEventListener('click', resetButtons);
 $('sync').addEventListener('click', () => {
   if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);
