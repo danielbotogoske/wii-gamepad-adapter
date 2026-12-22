@@ -78,8 +78,10 @@
     </section>
     <section id="motion">
       <h2>Inclinação</h2>
-      <div class="rows"><label>Tamanho do passo<select id="tilt-step"></select></label></div>
+      <div class="rows"><label>Tamanho do passo<select id="tilt-step"></select></label>
+        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label></div>
       <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão.</p>
+      <p id="tilt-axis-note" class="note">Para travar um eixo só em alguns momentos, deixe em Todos e escolha “Segurar: só para os lados” em um botão acima.</p>
     </section>
     <section>
       <h2>Conexões</h2>
@@ -126,6 +128,7 @@ const COMMAND_SYNC = 2;
 const COMMAND_SET_BUTTON = 3;
 const COMMAND_RESET_BUTTONS = 4;
 const COMMAND_SET_TILT_STEP = 5;
+const COMMAND_SET_TILT_AXIS = 6;
 const TILT_STEPS = [0, 5, 10, 15, 20, 30]; // Degrees; 0 moves smoothly.
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
@@ -141,16 +144,20 @@ const MODES = [
 const PAD_BUTTONS = ['Seta para cima', 'Seta para baixo', 'Seta para a esquerda', 'Seta para a direita', '✕ Xis', '○ Bola',
   '□ Quadrado', '△ Triângulo', 'L1', 'R1', 'L2', 'R2', 'L3', 'R3', 'Share', 'Options'];
 const ACTIONS = ['Nada', 'Cima', 'Baixo', 'Esquerda', 'Direita', 'A', 'B', '1', '2', '+', '−', 'HOME', 'C', 'Z', 'X', 'Y',
-  'L', 'R', 'ZL', 'ZR', 'Chacoalhar', 'Chacoalhar o Nunchuk', 'Centralizar o ponteiro'];
+  'L', 'R', 'ZL', 'ZR', 'Chacoalhar', 'Chacoalhar o Nunchuk', 'Centralizar o ponteiro',
+  'Segurar: só para os lados', 'Segurar: só frente e trás'];
+const TILT_AXES = ['Todos', 'Só para os lados', 'Só frente e trás']; // Same order as tilt_axis_t in main/input_map.h.
+const TILT_ACTIONS = [23, 24]; // Only with firmware that knows the tilt axis.
 const COMMON_ACTIONS = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
 const MODE_ACTIONS = [
-  [...COMMON_ACTIONS, 7, 8, 20, 22],
+  [...COMMON_ACTIONS, 7, 8, 20, 22, ...TILT_ACTIONS],
   [...COMMON_ACTIONS, 14, 15, 16, 17, 18, 19],
   [...COMMON_ACTIONS, 7, 8, 12, 13, 20, 21, 22],
 ];
 const MAP_OFFSET = 20; // One version byte, then modes x buttons.
 const MAP_VERSION = 1;
 const TILT_STEP_OFFSET = MAP_OFFSET + 1 + MODES.length * PAD_BUTTONS.length;
+const TILT_AXIS_OFFSET = TILT_STEP_OFFSET + 1;
 
 const $ = (id) => document.getElementById(id);
 let device = null;
@@ -190,7 +197,9 @@ function renderButtons(mode) {
   $('buttons-mode').textContent = MODES[mode].name;
   buttonSelects.forEach((select, button) => {
     if (select.dataset.mode !== String(mode)) {
-      select.replaceChildren(...MODE_ACTIONS[mode].map((action) => new Option(ACTIONS[action], action)));
+      select.replaceChildren(...MODE_ACTIONS[mode]
+        .filter((action) => tiltAxis !== null || !TILT_ACTIONS.includes(action))
+        .map((action) => new Option(ACTIONS[action], action)));
       select.dataset.mode = mode;
     }
     select.value = buttonMap[mode][button];
@@ -208,7 +217,9 @@ async function changeButton(button, action) {
 
 const tiltStepName = (degrees) => (degrees ? `${degrees} graus` : 'Sem passos');
 let tiltStep = null; // null on older firmware
+let tiltAxis = null; // likewise
 $('tilt-step').append(...TILT_STEPS.map((degrees) => new Option(tiltStepName(degrees), degrees)));
+$('tilt-axis').append(...TILT_AXES.map((name, axis) => new Option(name, axis)));
 
 function renderTiltStep() {
   $('motion').hidden = tiltStep === null;
@@ -222,6 +233,20 @@ async function changeTiltStep() {
     say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
   }
   renderTiltStep();
+}
+
+function renderTiltAxis() {
+  $('tilt-axis-row').hidden = $('tilt-axis-note').hidden = tiltAxis === null;
+  $('tilt-axis').value = tiltAxis ?? '';
+}
+
+async function changeTiltAxis() {
+  const axis = Number($('tilt-axis').value);
+  if (await send([COMMAND_SET_TILT_AXIS, axis])) {
+    tiltAxis = axis;
+    say(`Eixos da inclinação: ${TILT_AXES[axis].toLowerCase()}.`);
+  }
+  renderTiltAxis();
 }
 
 async function resetButtons() {
@@ -390,7 +415,10 @@ async function connect() {
     const first = await status.readValue();
     buttonMap = parseButtonMap(first);
     tiltStep = first.byteLength > TILT_STEP_OFFSET ? first.getUint8(TILT_STEP_OFFSET) : null;
+    tiltAxis = first.byteLength > TILT_AXIS_OFFSET ? first.getUint8(TILT_AXIS_OFFSET) : null;
+    buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
     renderTiltStep();
+    renderTiltAxis();
     onStatus(first);
     status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
     await status.startNotifications();
@@ -406,6 +434,7 @@ async function connect() {
 
 $('connect').addEventListener('click', () => (device?.gatt.connected ? device.gatt.disconnect() : connect()));
 $('tilt-step').addEventListener('change', changeTiltStep);
+$('tilt-axis').addEventListener('change', changeTiltAxis);
 $('reset-buttons').addEventListener('click', resetButtons);
 $('sync').addEventListener('click', () => {
   if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);

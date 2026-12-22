@@ -46,12 +46,13 @@ static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t o
 {
     if (handle == STATUS_HANDLE) {
         adapter_status_t status;
-        uint8_t packed[ADAPTER_STATUS_SIZE + 1 + sizeof(button_map_t) + 1];
+        uint8_t packed[ADAPTER_STATUS_SIZE + 1 + sizeof(button_map_t) + 2];
         s_callbacks.get_status(&status);
         adapter_status_pack(&status, packed);
         packed[ADAPTER_STATUS_SIZE] = STATUS_BUTTON_MAP_VERSION;
         memcpy(packed + ADAPTER_STATUS_SIZE + 1, s_callbacks.get_button_map(), sizeof(button_map_t));
-        packed[sizeof(packed) - 1] = s_callbacks.get_tilt_step();
+        packed[sizeof(packed) - 2] = s_callbacks.get_tilt_step();
+        packed[sizeof(packed) - 1] = s_callbacks.get_tilt_axis();
         return att_read_callback_handle_blob(packed, sizeof(packed), offset, buffer, size);
     }
     if (handle == STATUS_CONFIG_HANDLE) {
@@ -92,6 +93,9 @@ static int run_command(const uint8_t *data, uint16_t size)
     }
     if (size == 2 && data[0] == STATUS_COMMAND_SET_TILT_STEP) {
         return s_callbacks.set_tilt_step(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
+    }
+    if (size == 2 && data[0] == STATUS_COMMAND_SET_TILT_AXIS) {
+        return s_callbacks.set_tilt_axis(data[1]) ? ATT_ERROR_SUCCESS : ATT_ERROR_VALUE_NOT_ALLOWED;
     }
     if (size == 1 && data[0] == STATUS_COMMAND_SYNC) {
         s_callbacks.start_sync();

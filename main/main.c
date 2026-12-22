@@ -81,6 +81,7 @@
 #define NVS_KEY_MODE "mode"
 #define NVS_KEY_BUTTON_MAP "buttons"
 #define NVS_KEY_TILT_STEP "tilt_step"
+#define NVS_KEY_TILT_AXIS "tilt_axis"
 #define NVS_KEY_GAMEPAD_KNOWN "pad_known"
 /* Page scan while waiting for a gamepad, in 0.625 ms: 22.5 ms every 320 ms.
  * The normal 11 ms every 1.28 s is what WiimoteAnything uses. */
@@ -142,6 +143,7 @@ static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
 static button_map_t s_button_map;
 static uint8_t s_tilt_step_deg = TILT_STEP_DEFAULT;
+static tilt_axis_t s_tilt_axis = TILT_AXIS_ALL;
 /* When to store what the panel changed; -1 = nothing to store. */
 static int64_t s_save_settings_at_ms = -1;
 static wii_input_t s_input; /* Last input sent. */
@@ -426,12 +428,18 @@ static void send_buttons(const uni_gamepad_t *gp)
     }
 }
 
+/* Holding a tilt button means steering, however fast. */
+static bool gamepad_is_shaken(void)
+{
+    return motion_is_shaking(&s_motion) && s_input.held_tilt_axis == TILT_AXIS_ALL;
+}
+
 static void send_accel(wii_accel_t accel)
 {
     const float shake = shake_offset_g(now_ms());
     wii_accel_t nunchuk = {0.0f, 0.0f, 1.0f};
 
-    if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || motion_is_shaking(&s_motion))) {
+    if (s_mode != CONTROLLER_MODE_CLASSIC && (s_input.shake || gamepad_is_shaken())) {
         accel.x += shake;
         accel.z += shake;
     }
@@ -472,9 +480,13 @@ static void update_motion(const uni_gamepad_t *gp)
     }
     wii_accel_t accel = {0.0f, 0.0f, 1.0f};
     if (motion_update(&s_motion, gp, s_tilt_step_deg, dt_s)) {
-        /* A shake becomes one clean, full gesture, added in send_accel(). */
-        const pad_vector_t tilt = motion_tilt(&s_motion, s_mode);
-        accel = map_accel(s_mode, motion_is_shaking(&s_motion) ? tilt : motion_accel(&s_motion, gp, tilt));
+        const tilt_axis_t axis = s_input.held_tilt_axis != TILT_AXIS_ALL ? s_input.held_tilt_axis : s_tilt_axis;
+        const pad_vector_t tilt = motion_tilt(&s_motion, s_mode, axis);
+        /* A shake becomes one clean, full gesture, added in send_accel(). With
+         * a single axis, no other movement may leak into the tilt either. */
+        const bool only_tilt = motion_is_shaking(&s_motion) ||
+                               (s_mode == CONTROLLER_MODE_REMOTE && axis != TILT_AXIS_ALL);
+        accel = map_accel(s_mode, only_tilt ? tilt : motion_accel(&s_motion, gp, tilt));
     }
     if (s_input.center_pointer) {
         pointer_reset(&s_pointer);
@@ -538,6 +550,10 @@ static void load_settings(void)
     if (nvs_get_u8(nvs, NVS_KEY_TILT_STEP, &step) == ESP_OK && step <= TILT_STEP_MAX) {
         s_tilt_step_deg = step;
     }
+    uint8_t axis;
+    if (nvs_get_u8(nvs, NVS_KEY_TILT_AXIS, &axis) == ESP_OK && axis < TILT_AXIS_COUNT) {
+        s_tilt_axis = (tilt_axis_t)axis;
+    }
     uint8_t known;
     if (nvs_get_u8(nvs, NVS_KEY_GAMEPAD_KNOWN, &known) == ESP_OK) {
         s_gamepad_known = known != 0;
@@ -553,6 +569,9 @@ static void save_settings(void)
         err = nvs_set_blob(nvs, NVS_KEY_BUTTON_MAP, &s_button_map, sizeof(s_button_map));
         if (err == ESP_OK) {
             err = nvs_set_u8(nvs, NVS_KEY_TILT_STEP, s_tilt_step_deg);
+        }
+        if (err == ESP_OK) {
+            err = nvs_set_u8(nvs, NVS_KEY_TILT_AXIS, (uint8_t)s_tilt_axis);
         }
         if (err == ESP_OK) {
             err = nvs_commit(nvs);
@@ -717,6 +736,21 @@ static uint8_t panel_get_tilt_step(void)
     return s_tilt_step_deg;
 }
 
+static bool panel_set_tilt_axis(uint8_t axis)
+{
+    if (axis >= TILT_AXIS_COUNT) {
+        return false;
+    }
+    s_tilt_axis = (tilt_axis_t)axis;
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+    return true;
+}
+
+static uint8_t panel_get_tilt_axis(void)
+{
+    return (uint8_t)s_tilt_axis;
+}
+
 static const button_map_t *panel_get_button_map(void)
 {
     return &s_button_map;
@@ -731,6 +765,8 @@ static const status_service_callbacks_t s_panel_callbacks = {
     .reset_buttons = panel_reset_buttons,
     .get_tilt_step = panel_get_tilt_step,
     .set_tilt_step = panel_set_tilt_step,
+    .get_tilt_axis = panel_get_tilt_axis,
+    .set_tilt_axis = panel_set_tilt_axis,
 };
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */

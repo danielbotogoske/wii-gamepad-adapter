@@ -67,6 +67,8 @@ typedef enum {
     ACTION_SHAKE,
     ACTION_SHAKE_NUNCHUK,
     ACTION_CENTER_POINTER,
+    ACTION_TILT_SIDES, /**< While held, only this axis tilts. */
+    ACTION_TILT_FRONT,
     ACTION_COUNT
 } wii_action_t;
 

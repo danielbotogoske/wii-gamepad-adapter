@@ -93,7 +93,7 @@ static void test_shortcut(void)
 
 static wii_accel_t sense(controller_mode_t mode, motion_t *motion, const uni_gamepad_t *gp)
 {
-    return motion_update(motion, gp, s_step_deg, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode))) : (wii_accel_t){0, 0, 1};
+    return motion_update(motion, gp, s_step_deg, 0.005f) ? map_accel(mode, motion_accel(motion, gp, motion_tilt(motion, mode, TILT_AXIS_ALL))) : (wii_accel_t){0, 0, 1};
 }
 
 static void test_accel(void)
@@ -203,6 +203,51 @@ static void test_changing_the_step(void)
     CHECK(NEAR(m.roll_step / degree, -20.0f));
     motion_update(&m, &gp, 0, 0.005f);
     CHECK(NEAR(m.roll_step / degree, -17.0f));
+}
+
+/* One axis: moving the other one, or pushing the gamepad about, changes nothing. */
+static void test_single_tilt_axis(void)
+{
+    const float degree = (float)M_PI / 180.0f;
+    motion_t m = {0};
+    for (int pitch = -60; pitch <= 60; pitch += 5) {
+        const float roll = 30.0f * degree, lean = (float)pitch * degree;
+        const uni_gamepad_t gp = {.accel = {G * sinf(roll), G * cosf(roll) * cosf(lean), G * cosf(roll) * sinf(lean)}};
+        m = (motion_t){0};
+        motion_update(&m, &gp, 10, 0.005f);
+        const pad_vector_t sides = motion_tilt(&m, CONTROLLER_MODE_REMOTE, TILT_AXIS_SIDES);
+        CHECK(NEAR(sides.x, 0.5f) && NEAR(sides.y, 0.866f) && sides.z == 0.0f);
+        const pad_vector_t front = motion_tilt(&m, CONTROLLER_MODE_REMOTE, TILT_AXIS_FRONT);
+        CHECK(front.x == 0.0f && NEAR(hypotf(front.y, front.z), 1.0f));
+        /* Halfway between two steps either is fine. */
+        CHECK(pitch % 10 != 0 || NEAR(front.z, sinf(lean)));
+    }
+    /* Other modes keep the plain tilt. */
+    CHECK(motion_tilt(&m, CONTROLLER_MODE_NUNCHUK, TILT_AXIS_SIDES).z == m.gravity.z);
+
+    /* A sideways push of 0.4 g for 0.2 s must not turn into a step. */
+    const uni_gamepad_t still = {.accel = {0, G, 0}, .gyro = {0.001f, 0, 0}};
+    const uni_gamepad_t pushed = {.accel = {0.4f * G, G, 0}, .gyro = {0.001f, 0, 0}};
+    m = (motion_t){0};
+    for (int i = 0; i < 100; i++) {
+        motion_update(&m, i >= 40 && i < 80 ? &pushed : &still, 10, 0.005f);
+        CHECK(motion_tilt(&m, CONTROLLER_MODE_REMOTE, TILT_AXIS_SIDES).x == 0.0f);
+    }
+}
+
+static void test_held_tilt_button(void)
+{
+    button_map_t map;
+    wii_input_t in;
+    const uni_gamepad_t l1 = {.buttons = BUTTON_SHOULDER_L};
+    const uni_gamepad_t none = {0};
+    button_map_reset_all(&map);
+    CHECK(button_map_set(&map, CONTROLLER_MODE_REMOTE, PAD_L1, ACTION_TILT_SIDES));
+    CHECK(!button_map_set(&map, CONTROLLER_MODE_NUNCHUK, PAD_L1, ACTION_TILT_SIDES));
+    map_inputs(&map, CONTROLLER_MODE_REMOTE, &l1, &in);
+    CHECK(in.held_tilt_axis == TILT_AXIS_SIDES && pressed_count(&in) == 0);
+    map_inputs(&map, CONTROLLER_MODE_REMOTE, &none, &in);
+    CHECK(in.held_tilt_axis == TILT_AXIS_ALL);
 }
 
 /* Peak distance from 1 g, and what is left of the tilt afterwards. */
@@ -454,6 +499,8 @@ int main(void)
     test_tilt_steps(10, 12);
     test_tilt_steps(20, 6);
     test_changing_the_step();
+    test_single_tilt_axis();
+    test_held_tilt_button();
     test_light_shakes();
     test_wrist_twist(3.0f, 0.35f, true);  /* the shake that games missed */
     test_wrist_twist(4.0f, 0.15f, true);  /* a light one */

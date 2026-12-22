@@ -11,12 +11,22 @@
 
 #include "button_map.h"
 
+/** Which tilt the Wii sees when the remote is held sideways. Stored in NVS and
+ * known to web/index.html: do not renumber. */
+typedef enum {
+    TILT_AXIS_ALL = 0,
+    TILT_AXIS_SIDES, /**< Left and right only. */
+    TILT_AXIS_FRONT, /**< Forwards and backwards only. */
+    TILT_AXIS_COUNT
+} tilt_axis_t;
+
 typedef struct {
     bool buttons[WIIMOTE_BUTTON_COUNT];
     float axes[WIIMOTE_AXIS_COUNT];
     bool shake;
     bool shake_nunchuk;
     bool center_pointer;
+    tilt_axis_t held_tilt_axis; /**< Asked for by a held button; TILT_AXIS_ALL = none. */
 } wii_input_t;
 
 /** Wii Remote axes: +x left, +y towards the player, +z up. In g. */
@@ -84,8 +94,9 @@ void map_inputs(const button_map_t *map, controller_mode_t mode, const uni_gamep
 bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_deg, float dt_s);
 /** To-and-fro movement seen just now, wrist twists included. */
 bool motion_is_shaking(const motion_t *motion);
-/** Which way is up. Sideways it moves in firm steps, so a trembling hand does not flicker. */
-pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode);
+/** Which way is up. Sideways it moves in firm steps, so a trembling hand does not flicker,
+ * and the axes left out stay level. */
+pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_axis_t axis);
 /** The tilt plus an amplified shake, so a small flick is enough. */
 pad_vector_t motion_accel(const motion_t *motion, const uni_gamepad_t *gp, pad_vector_t tilt);
 /** Turns a gamepad acceleration into the remote's axes for the way it is held. */

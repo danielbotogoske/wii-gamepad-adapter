@@ -133,6 +133,9 @@ bool action_exists(controller_mode_t mode, uint8_t action)
         return mode != CONTROLLER_MODE_CLASSIC;
     case ACTION_SHAKE_NUNCHUK:
         return mode == CONTROLLER_MODE_NUNCHUK;
+    case ACTION_TILT_SIDES:
+    case ACTION_TILT_FRONT:
+        return mode == CONTROLLER_MODE_REMOTE;
     default:
         return action < ACTION_COUNT && action_button(mode, (wii_action_t)action) != NO_BUTTON;
     }

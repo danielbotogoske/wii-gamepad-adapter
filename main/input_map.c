@@ -26,7 +26,8 @@
 #define SHAKE_HOLD_S 0.3f
 /* How far past the edge of a tilt step the hand must go, as a part of the step. */
 #define TILT_MARGIN 0.3f
-#define GRAVITY_SMOOTHING_S 0.4f
+/* Long, so moving the gamepad about does not pass for a tilt. */
+#define GRAVITY_SMOOTHING_S 1.0f
 #define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
 #define GRAVITY_TOLERANCE_G 0.3f
 #define GRAVITY_MIN_TRUST 0.05f
@@ -146,6 +147,11 @@ static void apply_action(controller_mode_t mode, wii_action_t action, float leve
     out->shake |= pressed && action == ACTION_SHAKE;
     out->shake_nunchuk |= pressed && action == ACTION_SHAKE_NUNCHUK;
     out->center_pointer |= pressed && action == ACTION_CENTER_POINTER;
+    if (pressed && action == ACTION_TILT_SIDES) {
+        out->held_tilt_axis = TILT_AXIS_SIDES;
+    } else if (pressed && action == ACTION_TILT_FRONT) {
+        out->held_tilt_axis = TILT_AXIS_FRONT;
+    }
 }
 
 static void map_sticks(controller_mode_t mode, const uni_gamepad_t *gp, wii_input_t *out)
@@ -266,14 +272,15 @@ static void update_steps(motion_t *motion, uint8_t step_deg)
     }
 }
 
-pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode)
+pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_axis_t axis)
 {
     if (mode != CONTROLLER_MODE_REMOTE) {
         return motion->gravity;
     }
-    const float upright = cosf(motion->roll_step);
-    return (pad_vector_t){sinf(motion->roll_step), upright * cosf(motion->pitch_step),
-                          upright * sinf(motion->pitch_step)};
+    const float roll = axis == TILT_AXIS_FRONT ? 0.0f : motion->roll_step;
+    const float pitch = axis == TILT_AXIS_SIDES ? 0.0f : motion->pitch_step;
+    const float upright = cosf(roll);
+    return (pad_vector_t){sinf(roll), upright * cosf(pitch), upright * sinf(pitch)};
 }
 
 bool motion_is_shaking(const motion_t *motion)
