@@ -76,22 +76,34 @@ forget all gamepads (and the Wii), then pair again.
 - Gamepad switched off or out of range: the Wii link stays up with all inputs
   released, so the game sees an idle remote until the gamepad is back.
 
+## Modes
+
+Hold **Select/Share + a D-pad direction** for 1 s. The gamepad rumbles, and the
+mode is remembered across reboots. First boot: Classic Controller.
+
+| Shortcut | Mode | Rumbles |
+| --- | --- | --- |
+| Select + left | Wii Remote, held sideways | 1 |
+| Select + up | Wii Remote + Classic Controller | 2 |
+| Select + right | Wii Remote + Nunchuk | 3 |
+
 ## Controls
 
-| Gamepad (position) | Wii |
-| --- | --- |
-| Left / right stick | Classic Controller left / right stick |
-| D-pad | Classic D-pad (and Wii Remote D-pad) |
-| East / South / North / West face buttons | Classic **a / b / x / y** (Nintendo layout, by position) |
-| L1 / R1 | Classic **ZL / ZR** |
-| L2 / R2 | Classic **L / R** (analog where the gamepad has it; click at 85 %) |
-| Select / Start | **− / +** |
-| PS / Home / Guide | **HOME** |
+| Gamepad (position) | Remote (sideways) | Classic Controller | Nunchuk |
+| --- | --- | --- | --- |
+| D-pad | D-pad, turned for sideways play | D-pad | D-pad |
+| Left stick | D-pad | Left stick | Nunchuk stick |
+| Right stick | Pointer | Right stick | Pointer |
+| South / East | 2 / A | b / a | A / B |
+| West / North | 1 / B | y / x | 1 / 2 |
+| L1 / L2 | - | ZL / L | C / Z |
+| R1 / R2 | Shake / B | ZR / R | Shake / B |
+| L3 / R3 | - / center pointer | - | Shake Nunchuk / center pointer |
+| Select / Start / Home | - / + / HOME | - / + / HOME | - / + / HOME |
+| Motion sensors | Tilt and shake | not used | Tilt, shake and pointer |
 
-The Wii Remote's A / B / 1 / 2 / + / − / D-pad are pressed too
-(`ADAPTER_MIRROR_CORE_BUTTONS`), so "Press A" screens and the Wii Menu work
-from the gamepad. Set `ADAPTER_LABEL_LAYOUT 1` in `main/main.c` to map by
-label (Xbox A → Wii a) instead of by position.
+The gyroscope pointer is relative and drifts: press R3 to center it. MotionPlus
+is not emulated.
 
 ## Buttons on the adapter
 
@@ -109,8 +121,8 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 | Option | Default | |
 | --- | --- | --- |
 | `ADAPTER_ENABLE_BLE` | 1 | BLE gamepads. Scanning only runs while no gamepad is connected. |
-| `ADAPTER_MIRROR_CORE_BUTTONS` | 1 | Also press the matching Wii Remote buttons. |
-| `ADAPTER_LABEL_LAYOUT` | 0 | Map face buttons by label instead of position. |
+| `ADAPTER_DEFAULT_MODE` | Classic | Mode on the very first boot. |
+| `ADAPTER_LABEL_LAYOUT` (`main/input_map.c`) | 0 | Map face buttons by label instead of position. |
 | `ADAPTER_SYNC_GPIO` | 0 | Sync / forget button (BOOT). -1 disables it. |
 
 ## How the sharing works
