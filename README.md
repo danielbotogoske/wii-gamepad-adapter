@@ -1,8 +1,13 @@
 # Wii Gamepad Adapter
 
+> A fork of [wii-gamepad-adapter](https://github.com/MaxLiebe/wii-gamepad-adapter)
+> by **Max Liebe**, who built the adapter this one stands on. See
+> [Credits](#credits) for what comes from where.
+
 Play the Wii with a modern Bluetooth gamepad. One original ESP32, no wires to
 the console: the gamepad connects to the ESP32, and the ESP32 shows up on the
-Wii as a **Wii Remote with a Classic Controller** plugged in.
+Wii as a **Wii Remote**: held sideways, with a Classic Controller, or with a
+Nunchuk.
 
 - Gamepads: anything [Bluepad32](https://github.com/ricardoquesada/bluepad32)
   supports, over Bluetooth Classic or BLE (DualSense, DualShock 4, Switch Pro,
@@ -26,14 +31,16 @@ C3, C6 and H2 have no Bluetooth Classic radio and cannot talk to a Wii.
 You need ESP-IDF 5.5 or 6.x.
 
 ```bash
-git clone --recursive https://github.com/MaxLiebe/wii-gamepad-adapter.git
+git clone --recursive https://github.com/danielbotogoske/wii-gamepad-adapter.git
 cd wii-gamepad-adapter
+./apply-patches.sh   # Linux, macOS or Git Bash
 idf.py set-target esp32
 idf.py build flash monitor
 ```
 
 Already cloned without `--recursive`? Run
-`git submodule update --init --recursive`.
+`git submodule update --init --recursive`, then `./apply-patches.sh`. It applies
+this fork's changes to the two libraries, which are in `patches/`.
 
 ## First-time pairing
 
@@ -175,9 +182,41 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 - If you had an `sdkconfig` from an older build, delete it so
   `sdkconfig.defaults` applies.
 
+## Credits
+
+- [wii-gamepad-adapter](https://github.com/MaxLiebe/wii-gamepad-adapter) by Max
+  Liebe: the original adapter. This fork starts at commit `18d633d` and keeps its
+  history.
+- [WiimoteAnything](https://github.com/MaxLiebe/wiimote-anything): the emulated
+  Wii Remote and its extensions.
+- [Bluepad32](https://github.com/ricardoquesada/bluepad32) by Ricardo Quesada:
+  the gamepads.
+- [BTstack](https://github.com/bluekitchen/btstack) by BlueKitchen: Bluetooth.
+- [Petari](https://github.com/SMGCommunity/Petari) and
+  [Dolphin](https://github.com/dolphin-emu/dolphin): read to learn how games use
+  the remote. No code was taken from them.
+
+What this fork adds:
+
+- Sideways Wii Remote and Nunchuk modes, next to the Classic Controller
+- Tilt, shake and pointer from the gamepad's motion sensors
+- A phone panel with button maps, tilt settings, game profiles and light bar
+  colours
+- Fixes for gamepad connections, and 200 reports a second instead of 100
+
+Most of these changes were written with [Claude Code](https://claude.com/claude-code).
+
 ## License
 
-MIT for this project (see `LICENSE`). Bluepad32 is Apache 2.0. BTstack, which
-Bluepad32 uses, is free for non-commercial use only; read
-[BTstack's license](https://github.com/bluekitchen/btstack/blob/master/LICENSE)
-before you sell anything built on it.
+MIT, as the original: see [`LICENSE`](LICENSE), which must stay with every copy.
+The libraries keep their own licenses, also when only a built firmware is
+shared:
+
+| Library | License | Changed here |
+| --- | --- | --- |
+| WiimoteAnything | [MIT](https://github.com/MaxLiebe/wiimote-anything/blob/main/LICENSE) | yes, `patches/wiimote-anything.patch` |
+| Bluepad32 | [Apache 2.0](https://github.com/ricardoquesada/bluepad32/blob/main/LICENSE) | yes, `patches/bluepad32.patch` |
+| BTstack | [BlueKitchen's own](https://github.com/bluekitchen/btstack/blob/master/LICENSE) | no |
+
+**BTstack is free for personal, non-commercial use only.** Selling an adapter
+with this firmware needs a commercial license from BlueKitchen.
