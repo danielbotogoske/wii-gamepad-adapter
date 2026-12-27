@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef2f5">
 <title>Adaptador Wii</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
 <style>
   :root {
     --page: #eef2f5; --surface: #fff; --ink: #22313c; --muted: #5d6d79;
@@ -18,7 +20,16 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; }
-  main { max-width: 480px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 24px; }
+  main { max-width: 480px; margin: 0 auto; padding: 16px 16px 40px; }
+  #bar { position: sticky; top: 0; z-index: 1; margin: 8px -16px 16px; padding: 0 16px; background: var(--page);
+         border-bottom: 1px solid var(--line); }
+  [role="tablist"] { display: grid; grid-template-columns: repeat(4, 1fr); }
+  [role="tab"] { min-height: 48px; padding: 8px 2px; border: 0; border-bottom: 3px solid transparent; border-radius: 0;
+                 background: none; color: var(--muted); font-size: .9375rem; }
+  [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
+  [role="tab"]:focus-visible { outline-offset: -3px; }
+  [role="tabpanel"] { display: grid; gap: 24px; }
+  [role="tabpanel"]:focus { outline: none; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   h1 { font-size: 1.35rem; margin: 0; }
   h2 { font-size: 1rem; margin: 0 0 10px; }
@@ -28,7 +39,8 @@
   button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   button:disabled { opacity: .5; cursor: default; }
   .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-  #message { color: var(--muted); }
+  #message { display: flex; align-items: center; min-height: 3.4rem; padding: 6px 0; line-height: 1.35;
+             color: var(--muted); }
   #message.error { color: var(--error); }
   #modes { display: grid; gap: 8px; }
   #modes button { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
@@ -44,10 +56,10 @@
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   dd.ok { color: var(--ok); font-weight: 600; }
   .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-  .rows label { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 8px 6px 16px; }
+  .rows label { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 8px 6px 16px; }
   .rows label + label { border-top: 1px solid var(--line); }
   select { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px;
-           min-height: 44px; flex: 0 0 56%; min-width: 0; padding: 6px 10px; }
+           min-height: 44px; flex: 0 0 62%; min-width: 0; padding: 6px 8px; }
   select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .rows input[type="number"] { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line);
                                border-radius: 8px; min-height: 44px; flex: 0 0 88px; min-width: 0; padding: 6px 10px; }
@@ -59,8 +71,28 @@
   .slider input { flex: 1; min-width: 0; accent-color: var(--accent); }
   .slider output { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
-  #reset-buttons { width: 100%; margin-top: 12px; }
+  #button-list label { gap: 8px; padding-left: 12px; }
+  #button-list select { flex-basis: 68%; font-size: .9375rem; }
+  @media (max-width: 359px) {
+    .rows label:has(select) { display: block; padding: 8px 12px; }
+    .rows label:has(select) select { width: 100%; margin-top: 4px; }
+  }
+  #reset-buttons, #sync { width: 100%; margin-top: 12px; }
   .note { margin-top: 8px; color: var(--muted); font-size: .875rem; }
+  details { margin-top: 8px; color: var(--muted); font-size: .875rem; }
+  summary { min-height: 44px; display: flex; align-items: center; color: var(--accent); cursor: pointer; }
+  summary::before { content: "+"; width: 1.2em; font-weight: 600; }
+  details[open] summary::before { content: "−"; }
+  summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  details p + p { margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); font-size: .875rem;
+          border: 1px solid var(--line); }
+  th, td { padding: 9px 6px; text-align: right; vertical-align: top; font-variant-numeric: tabular-nums; }
+  th { font-weight: 600; }
+  th:first-child, td:first-child { padding-left: 12px; text-align: left; }
+  th:last-child, td:last-child { padding-right: 12px; }
+  tbody tr { border-top: 1px solid var(--line); }
+  td small { display: block; color: var(--muted); }
   #events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   #events li { display: flex; gap: 12px; }
   time { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -73,56 +105,37 @@
     <h1>Adaptador Wii</h1>
     <button id="connect" class="primary">Conectar</button>
   </header>
-  <p id="message" role="status">Ligue a ESP, ative o Bluetooth do celular e toque em Conectar.</p>
+  <div id="bar">
+    <div role="tablist" aria-label="Seções do painel" hidden>
+      <button role="tab" id="tab-game" aria-controls="page-game">Jogo</button>
+      <button role="tab" id="tab-buttons" aria-controls="page-buttons">Botões</button>
+      <button role="tab" id="tab-settings" aria-controls="page-settings">Ajustes</button>
+      <button role="tab" id="tab-diagnostics" aria-controls="page-diagnostics">Diagnóstico</button>
+    </div>
+    <p id="message" role="status">Ligue a ESP, ative o Bluetooth e toque em Conectar.</p>
+  </div>
 
-  <div id="panel" hidden style="display:grid;gap:24px">
+  <div id="panel" hidden>
+    <div role="tabpanel" id="page-game" aria-labelledby="tab-game" tabindex="-1">
     <section id="profiles">
       <h2>Perfil do jogo</h2>
       <div class="rows"><label>Perfil ativo<select id="profile"></select></label></div>
-      <p class="note">O perfil guarda o modo, os botões, o ponteiro e a inclinação. O que você mudar fica salvo no perfil ativo.</p>
+      <p class="note">O que você muda nas abas Botões e Ajustes fica salvo no perfil ativo.</p>
       <div class="actions">
         <button id="create-profile">Novo perfil</button>
         <button id="delete-profile">Apagar</button>
+        <button id="export-profile">Exportar</button>
+        <button id="import-profile">Importar</button>
       </div>
+      <input type="file" id="profile-file" accept=".json,application/json" hidden>
+      <details>
+        <summary>Exportar e importar</summary>
+        <p>Exportar guarda o perfil ativo em um arquivo. Importar cria um perfil novo com o que está no arquivo e passa a usá-lo. Cores e ajustes do rádio ficam de fora, porque valem para todos os perfis.</p>
+      </details>
     </section>
     <section>
       <h2>Modo do controle</h2>
       <div id="modes"></div>
-    </section>
-    <section id="colors">
-      <h2>Cor da barra de luz</h2>
-      <div id="color-list" class="rows"></div>
-      <div id="brightness-row" class="rows" style="margin-top:12px">
-        <label>Brilho<span class="slider"><input type="range" id="brightness" min="0" max="100" step="5"><output id="brightness-value"></output></span></label>
-      </div>
-      <p class="note">Vale para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.<span id="brightness-note"> Brilho em 0% apaga a luz.</span></p>
-    </section>
-    <section id="buttons">
-      <h2>Botões no modo <span id="buttons-mode"></span></h2>
-      <div id="button-list" class="rows"></div>
-      <p class="note">Cada mudança vale na hora e fica salva na ESP. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
-      <button id="reset-buttons">Restaurar os botões deste modo</button>
-    </section>
-    <section id="sticks">
-      <h2>Zona morta dos analógicos</h2>
-      <div class="rows"><label>Esquerdo, em %<input type="number" id="left-deadzone" min="1" max="50" step="1" inputmode="numeric"></label>
-        <label>Direito, em %<input type="number" id="right-deadzone" min="1" max="50" step="1" inputmode="numeric"></label></div>
-      <p id="stick-positions" class="note"></p>
-      <p class="note">Solte os analógicos e use um número um pouco acima do que aparece aqui. Um valor baixo responde a movimentos menores; se for baixo demais, o personagem ou o ponteiro anda sozinho. O normal é 8. Fica salvo no perfil.</p>
-    </section>
-    <section id="pointer">
-      <h2>Ponteiro (mãozinha)</h2>
-      <div class="rows"><label>Mover com<select id="pointer-source"></select></label></div>
-      <p class="note">Vale no modo Nunchuk e fica salvo no perfil. Para trocar durante o jogo, escolha “Trocar giroscópio/analógico” em um botão acima.</p>
-    </section>
-    <section id="motion">
-      <h2>Inclinação</h2>
-      <div class="rows"><label>Passo, em graus<input type="number" id="tilt-step" min="0" step="1" inputmode="numeric"></label>
-        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label>
-        <label id="button-tilt-row">Ângulo máximo pelos botões, em graus<input type="number" id="button-tilt" min="1" max="90" step="1" inputmode="numeric"></label></div>
-      <p class="note">Vale no modo Wii Remote deitado. Passos maiores deixam as posições mais marcadas; menores dão mais precisão; 0 inclina sem passos.</p>
-      <p id="tilt-axis-note" class="note">Para travar um eixo só em alguns momentos, deixe em Todos e escolha “Segurar: só para os lados” em um botão acima.</p>
-      <p id="button-tilt-note" class="note">Para inclinar com L2 e R2, escolha “Inclinar para a esquerda” e “Inclinar para a direita” nos botões acima. Quanto mais fundo você aperta, mais inclina, de passo em passo, até o ângulo máximo. <span id="tilt-positions"></span> Em Eixos, “Nenhum, só botões” ignora o movimento do controle.</p>
     </section>
     <section>
       <h2>Conexões</h2>
@@ -132,7 +145,60 @@
         <div><dt>Wii</dt><dd id="wii"></dd></div>
         <div><dt>Jogador</dt><dd id="player"></dd></div>
       </dl>
+      <button id="sync">Parear com o Wii</button>
     </section>
+    </div>
+    <div role="tabpanel" id="page-buttons" aria-labelledby="tab-buttons" tabindex="-1">
+    <section id="buttons">
+      <h2>Botões no modo <span id="buttons-mode"></span></h2>
+      <div id="button-list" class="rows"></div>
+      <p class="note">Cada mudança vale na hora. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
+      <button id="reset-buttons">Restaurar os botões deste modo</button>
+    </section>
+    </div>
+    <div role="tabpanel" id="page-settings" aria-labelledby="tab-settings" tabindex="-1">
+    <section id="sticks">
+      <h2>Zona morta dos analógicos</h2>
+      <div class="rows"><label>Esquerdo, em %<input type="number" id="left-deadzone" min="1" max="50" step="1" inputmode="numeric"></label>
+        <label>Direito, em %<input type="number" id="right-deadzone" min="1" max="50" step="1" inputmode="numeric"></label></div>
+      <p id="stick-positions" class="note"></p>
+      <details>
+        <summary>Como escolher o número</summary>
+        <p>Solte os analógicos e use um número um pouco acima do que aparece aqui. Um valor baixo responde a movimentos menores; se for baixo demais, o personagem ou o ponteiro anda sozinho. O normal é 8.</p>
+      </details>
+    </section>
+    <section id="pointer">
+      <h2>Ponteiro (mãozinha)</h2>
+      <div class="rows"><label>Mover com<select id="pointer-source"></select></label></div>
+      <p class="note">Para trocar durante o jogo, escolha “Trocar giroscópio/analógico” em um botão, na aba Botões.</p>
+    </section>
+    <section id="motion">
+      <h2>Inclinação</h2>
+      <div class="rows"><label>Passo, em graus<input type="number" id="tilt-step" min="0" step="1" inputmode="numeric"></label>
+        <label id="tilt-axis-row">Eixos<select id="tilt-axis"></select></label>
+        <label id="button-tilt-row">Ângulo máximo pelos botões, em graus<input type="number" id="button-tilt" min="1" max="90" step="1" inputmode="numeric"></label></div>
+      <p class="note">Passos maiores deixam as posições mais marcadas; menores dão mais precisão; 0 inclina sem passos.</p>
+      <details id="tilt-axis-note">
+        <summary>Travar um eixo só em alguns momentos</summary>
+        <p>Deixe Eixos em Todos e escolha “Segurar: só para os lados” em um botão, na aba Botões.</p>
+      </details>
+      <details id="button-tilt-note">
+        <summary>Inclinar com L2 e R2</summary>
+        <p>Na aba Botões, escolha “Inclinar para a esquerda” e “Inclinar para a direita”. Quanto mais fundo você aperta, mais inclina, de passo em passo, até o ângulo máximo. <span id="tilt-positions"></span></p>
+        <p>Em Eixos, “Nenhum, só botões” ignora o movimento do controle.</p>
+      </details>
+    </section>
+    <p id="mode-note" class="note"></p>
+    <section id="colors">
+      <h2>Cor da barra de luz</h2>
+      <div id="color-list" class="rows"></div>
+      <div id="brightness-row" class="rows" style="margin-top:12px">
+        <label>Brilho<span class="slider"><input type="range" id="brightness" min="0" max="100" step="5"><output id="brightness-value"></output></span></label>
+      </div>
+      <p class="note">Valem para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.<span id="brightness-note"> Brilho em 0% apaga a luz.</span></p>
+    </section>
+    </div>
+    <div role="tabpanel" id="page-diagnostics" aria-labelledby="tab-diagnostics" tabindex="-1">
     <section id="timing">
       <h2>Atraso e fluidez</h2>
       <dl>
@@ -148,23 +214,40 @@
         <label>Envios na fila<select id="wii-queue"></select></label>
         <label>Ler o controle<select id="gamepad-period"></select></label>
       </div>
-      <p id="radio-note" class="note">São metas: o rádio pode entregar menos, e os números acima mostram o que ele entregou. Cada pausa dura mais que um quadro do jogo e pode fazer a mãozinha piscar; a contagem recomeça a cada mudança. Em Envios na fila, um número pequeno segura o ritmo; o melhor é Sem trava. A leitura só muda no DualShock 4. Vale para todos os perfis.</p>
-      <p class="note">Não inclui o atraso do Bluetooth, do jogo e da TV. Feche o painel para jogar: ele usa o mesmo rádio.</p>
+      <p class="note">Feche o painel para jogar: ele usa o mesmo rádio.</p>
+      <details>
+        <summary>O que estes números dizem</summary>
+        <p>O atraso não inclui o Bluetooth, o jogo e a TV.</p>
+        <p id="radio-note">As frequências são metas: o rádio pode entregar menos, e os números acima mostram o que ele entregou. Cada pausa dura mais que um quadro do jogo e pode fazer a mãozinha piscar; a contagem recomeça a cada mudança. Em Envios na fila, um número pequeno segura o ritmo; o melhor é Sem trava. A leitura só muda no DualShock 4. Vale para todos os perfis.</p>
+      </details>
+    </section>
+    <section id="comparison">
+      <h2>Comparar ajustes do rádio</h2>
+      <p class="note" style="margin:0 0 12px">Meça enquanto joga, mude um ajuste acima e meça de novo. Compare sempre no mesmo jogo.</p>
+      <table id="measurements" hidden>
+        <thead><tr><th>Ajuste</th><th>Envios/s</th><th>Pausas</th><th>Maior intervalo</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="actions">
+        <button id="measure">Medir 30 segundos</button>
+        <button id="clear-measurements">Limpar</button>
+      </div>
     </section>
     <section>
       <h2>ESP</h2>
       <dl>
         <div><dt>Ligada há</dt><dd id="uptime"></dd></div>
         <div><dt>Quedas do Wii</dt><dd id="wii-drops"></dd></div>
+        <div id="drop-reason-row" hidden><dt>Última queda do Wii</dt><dd id="drop-reason"></dd></div>
         <div><dt>Quedas do controle</dt><dd id="gamepad-drops"></dd></div>
         <div><dt>Memória livre</dt><dd id="heap"></dd></div>
       </dl>
     </section>
-    <button id="sync">Parear com o Wii</button>
     <section>
       <h2>Eventos desde que você conectou</h2>
       <ol id="events"></ol>
     </section>
+    </div>
   </div>
 </main>
 <script>
@@ -195,6 +278,14 @@ const TIMING_OFFSET = 16; // Older firmware ends here.
 const PAUSES_OFFSET = 20; // In notifications; what is read has the settings there.
 const STICKS_OFFSET = PAUSES_OFFSET + 4; // Likewise.
 const MAX_EVENTS = 30;
+const PROFILE_FORMAT = 'wii-adapter-profile';
+const PROFILE_FORMAT_VERSION = 1;
+const MEASUREMENT_MS = 30000;
+const MAX_MEASUREMENTS = 10;
+const MEASUREMENTS_KEY = 'wii-adapter-measurements';
+// Bluetooth's reasons for the end of a connection.
+const DROP_REASONS = { 0x05: 'pareamento recusado', 0x06: 'pareamento perdido', 0x08: 'perda de sinal',
+  0x13: 'o Wii encerrou', 0x15: 'o Wii desligou', 0x16: 'a ESP encerrou', 0x22: 'o Wii parou de responder' };
 const MODES = [
   { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
   { name: 'Classic Controller', hint: 'Share + cima' },
@@ -202,7 +293,7 @@ const MODES = [
 ];
 
 // Same order as pad_button_t and wii_action_t in main/button_map.h.
-const PAD_BUTTONS = ['Seta para cima', 'Seta para baixo', 'Seta para a esquerda', 'Seta para a direita', '✕ Xis', '○ Bola',
+const PAD_BUTTONS = ['Seta cima', 'Seta baixo', 'Seta esquerda', 'Seta direita', '✕ Xis', '○ Bola',
   '□ Quadrado', '△ Triângulo', 'L1', 'R1', 'L2', 'R2', 'L3', 'R3', 'Share', 'Options'];
 const ACTIONS = ['Nada', 'Cima', 'Baixo', 'Esquerda', 'Direita', 'A', 'B', '1', '2', '+', '−', 'HOME', 'C', 'Z', 'X', 'Y',
   'L', 'R', 'ZL', 'ZR', 'Chacoalhar', 'Chacoalhar o Nunchuk', 'Centralizar o ponteiro',
@@ -213,6 +304,8 @@ const TILT_AXIS_NONE = 3; // Only with firmware that knows the extra settings.
 const TILT_ACTIONS = [23, 24]; // Only with firmware that knows the tilt axis.
 const EXTRA_ACTIONS = [25, 26, 27]; // Only with firmware that knows the extra settings.
 const POINTER_SOURCES = ['Giroscópio e analógico', 'Só analógico direito', 'Só giroscópio']; // Same order as pointer_source_t.
+const MODE_REMOTE = 0;
+const MODE_NUNCHUK = 2;
 const MAX_POSITIONS_SHOWN = 10;
 const WII_PERIODS = [5, 6, 7, 8, 10]; // Milliseconds, as are the gamepad's.
 const WII_QUEUES = [0, 2, 4, 8]; // 0: no limit.
@@ -278,13 +371,14 @@ function renderButtons(mode) {
   });
 }
 
-async function changeButton(button, action) {
+const renderActiveButtons = () => renderButtons(last?.mode);
+
+function changeButton(button, action) {
   const { mode } = last;
-  if (await send([COMMAND_SET_BUTTON, mode, button, action])) {
+  return applyChange([COMMAND_SET_BUTTON, mode, button, action], () => {
     buttonMap[mode][button] = action;
     say(`${PAD_BUTTONS[button]} agora faz: ${ACTIONS[action]}.`);
-  }
-  renderButtons(last?.mode);
+  }, renderActiveButtons);
 }
 
 const tiltStepName = (degrees) => (degrees ? `${degrees} graus` : 'Sem passos');
@@ -294,7 +388,6 @@ let tiltAxis = null; // likewise
 $('tilt-axis').append(...TILT_AXES.map((name, axis) => new Option(name, axis)));
 
 function renderTiltStep() {
-  $('motion').hidden = tiltStep === null;
   $('tilt-step').max = extras ? TILT_STEP_MAX : OLD_TILT_STEP_MAX;
   $('tilt-step').value = tiltStep ?? '';
   renderTiltPositions();
@@ -322,13 +415,13 @@ function renderTiltPositions() {
     : `Agora: até ${buttonTilt} graus, ${tiltStep ? `de ${tiltStep} em ${tiltStep}` : 'sem passos'}.`;
 }
 
-async function changeTiltStep() {
+function changeTiltStep() {
   const degrees = readWholeNumber('tilt-step');
-  if (degrees !== null && await send([COMMAND_SET_TILT_STEP, degrees])) {
+  if (degrees === null) return renderTiltStep();
+  return applyChange([COMMAND_SET_TILT_STEP, degrees], () => {
     tiltStep = degrees;
     say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
-  }
-  renderTiltStep();
+  }, renderTiltStep);
 }
 
 function renderTiltAxis() {
@@ -336,13 +429,12 @@ function renderTiltAxis() {
   $('tilt-axis').value = tiltAxis ?? '';
 }
 
-async function changeTiltAxis() {
+function changeTiltAxis() {
   const axis = Number($('tilt-axis').value);
-  if (await send([COMMAND_SET_TILT_AXIS, axis])) {
+  return applyChange([COMMAND_SET_TILT_AXIS, axis], () => {
     tiltAxis = axis;
     say(`Eixos da inclinação: ${TILT_AXES[axis].toLowerCase()}.`);
-  }
-  renderTiltAxis();
+  }, renderTiltAxis);
 }
 
 let profiles = null; // { active, names } with '' for a free slot, or null on older firmware
@@ -412,18 +504,17 @@ function renderDeadzones() {
   deadzoneInputs.forEach((input, stick) => { input.value = sticks?.deadzones[stick] ?? ''; });
 }
 
-async function changeDeadzones() {
+function changeDeadzones() {
   const deadzones = [];
   for (const { id } of deadzoneInputs) {
     const percent = readWholeNumber(id);
     if (percent === null) return renderDeadzones();
     deadzones.push(percent);
   }
-  if (await send([COMMAND_SET_STICK_DEADZONES, ...deadzones])) {
+  return applyChange([COMMAND_SET_STICK_DEADZONES, ...deadzones], () => {
     sticks.deadzones = deadzones;
     say(`Zona morta: esquerdo ${deadzones[0]}%, direito ${deadzones[1]}%.`);
-  }
-  renderDeadzones();
+  }, renderDeadzones);
 }
 
 // Only notifications carry where the sticks are, about once per second.
@@ -442,55 +533,75 @@ function renderBrightness() {
   $('brightness-value').textContent = `${sticks.brightness}%`;
 }
 
-async function changeBrightness() {
+function changeBrightness() {
   const brightness = Number($('brightness').value);
-  if (await send([COMMAND_SET_BRIGHTNESS, brightness])) {
+  return applyChange([COMMAND_SET_BRIGHTNESS, brightness], () => {
     sticks.brightness = brightness;
     say(brightness ? `Brilho da luz: ${brightness}%.` : 'Luz apagada.');
-  }
-  renderBrightness();
+  }, renderBrightness);
 }
 
-function renderPointer(mode) {
-  $('pointer').hidden = !extras || mode !== 2;
+function renderPointer() {
+  if (changesInFlight.get(renderPointer)) return; // The status arrives while a change is on its way.
   $('pointer-source').value = extras?.pointerSource ?? '';
 }
 
+// Pointer and tilt only matter in one mode each.
+function renderModeSettings(mode) {
+  $('pointer').hidden = !extras || mode !== MODE_NUNCHUK;
+  $('motion').hidden = tiltStep === null || mode !== MODE_REMOTE;
+  const others = [
+    ...($('pointer').hidden && extras ? [`o ponteiro no modo ${MODES[MODE_NUNCHUK].name}`] : []),
+    ...($('motion').hidden && tiltStep !== null ? [`a inclinação no modo ${MODES[MODE_REMOTE].name}`] : []),
+  ];
+  $('mode-note').hidden = others.length === 0;
+  $('mode-note').textContent = `Aqui você também ajusta ${others.join(' e ')}. Troque o modo na aba Jogo.`;
+}
+
 function renderExtras() {
-  ['radio', 'radio-note', 'button-tilt-row', 'button-tilt-note'].forEach((id) => { $(id).hidden = !extras; });
+  ['radio', 'radio-note', 'comparison', 'button-tilt-row', 'button-tilt-note'].forEach((id) => { $(id).hidden = !extras; });
   $('tilt-axis').options[TILT_AXIS_NONE].hidden = !extras;
+  renderButtonTilt();
+  renderRadio();
+  renderPointer();
+}
+
+function renderButtonTilt() {
   if (!extras) return;
   $('button-tilt').value = extras.buttonTilt;
   renderTiltPositions();
+}
+
+function renderRadio() {
+  if (!extras) return;
   radioSelects.forEach((select, index) => { select.value = extras.radio[index]; });
 }
 
-async function changePointerSource() {
+function changePointerSource() {
   const source = Number($('pointer-source').value);
-  if (await send([COMMAND_SET_POINTER_SOURCE, source])) {
+  return applyChange([COMMAND_SET_POINTER_SOURCE, source], () => {
     extras.pointerSource = source;
     say(`Ponteiro: ${POINTER_SOURCES[source].toLowerCase()}.`);
-  }
-  renderPointer(last?.mode);
+  }, renderPointer);
 }
 
-async function changeButtonTilt() {
+function changeButtonTilt() {
   const degrees = readWholeNumber('button-tilt');
-  if (degrees !== null && await send([COMMAND_SET_BUTTON_TILT, degrees])) {
+  if (degrees === null) return renderButtonTilt();
+  return applyChange([COMMAND_SET_BUTTON_TILT, degrees], () => {
     extras.buttonTilt = degrees;
     say(`Os botões agora inclinam até ${degrees} graus.`);
-  }
-  renderExtras();
+  }, renderButtonTilt);
 }
 
-async function changeRadio() {
+function changeRadio() {
   const radio = radioSelects.map((select) => Number(select.value));
-  if (await send([COMMAND_SET_RADIO_TIMING, ...radio])) {
+  stopMeasuring('A medição parou porque o ajuste mudou.');
+  return applyChange([COMMAND_SET_RADIO_TIMING, ...radio], () => {
     extras.radio = radio;
     pauses = null;
     say('Frequências salvas. Espere uns 10 segundos e compare os números.');
-  }
-  renderExtras();
+  }, renderRadio);
 }
 
 // Only notifications of newer firmware carry this, after the status.
@@ -515,7 +626,7 @@ function renderProfiles() {
   $('profile').replaceChildren(...profiles.names.flatMap((name, slot) => (name ? [new Option(name, slot)] : [])));
   $('profile').value = profiles.active;
   $('delete-profile').disabled = profiles.active === 0;
-  $('create-profile').disabled = profiles.names.every(Boolean);
+  $('create-profile').disabled = $('import-profile').disabled = profiles.names.every(Boolean);
 }
 
 function renderColors() {
@@ -539,7 +650,14 @@ function readSettings(view) {
   renderExtras();
   renderDeadzones();
   renderBrightness();
-  renderPointer(view.getUint8(1));
+  renderModeSettings(view.getUint8(1));
+}
+
+async function reloadSettings() {
+  const view = await enqueue(() => statusSource.readValue());
+  readSettings(view);
+  onStatus(view);
+  renderButtons(last.mode);
 }
 
 // Sends a command that changes many settings at once, then shows what the ESP has now.
@@ -549,10 +667,7 @@ async function sendAndReload(bytes, message) {
     return;
   }
   try {
-    const view = await statusSource.readValue();
-    readSettings(view);
-    onStatus(view);
-    renderButtons(last.mode);
+    await reloadSettings();
     say(message);
   } catch (error) {
     say(`A ESP mudou, mas não consegui ler as configurações: ${error.message}`, true);
@@ -583,13 +698,236 @@ function deleteProfile() {
   sendAndReload([COMMAND_DELETE_PROFILE, active], `Perfil ${names[active]} apagado. Ativo: ${names[0]}.`);
 }
 
-async function changeColor(mode, color) {
+function changeColor(mode, color) {
   const parts = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
-  if (await send([COMMAND_SET_COLOR, mode, ...parts])) {
+  return applyChange([COMMAND_SET_COLOR, mode, ...parts], () => {
     colors[mode] = color;
     say(`Cor do modo ${MODES[mode].name} salva.`);
+  }, renderColors);
+}
+
+function exportProfile() {
+  const { active, names } = profiles;
+  const content = {
+    format: PROFILE_FORMAT,
+    version: PROFILE_FORMAT_VERSION,
+    name: names[active],
+    mode: last.mode,
+    buttons: buttonMap,
+    tiltStep,
+    tiltAxis,
+    pointerSource: extras?.pointerSource,
+    buttonTilt: extras?.buttonTilt,
+    deadzones: sticks?.deadzones,
+  };
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
+  link.download = `perfil ${names[active].replace(/[\\/:*?"<>|]/g, '-')}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  say(`Perfil ${names[active]} exportado: ${link.download}`);
+}
+
+const isWithin = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+
+// What the file holds, or an error that says what is wrong. Settings that are missing get the firmware's default.
+function parseProfileFile(text) {
+  let content = null;
+  try {
+    content = JSON.parse(text);
+  } catch {
+    // Reported below.
   }
-  renderColors();
+  if (content?.format !== PROFILE_FORMAT) throw new Error('Este arquivo não é um perfil exportado por este painel.');
+  if (content.version !== PROFILE_FORMAT_VERSION) throw new Error('Este perfil veio de uma versão mais nova do painel.');
+  const { name, mode, buttons, deadzones } = content;
+  const profile = {
+    name,
+    mode,
+    buttons,
+    tiltStep: content.tiltStep ?? 10,
+    tiltAxis: content.tiltAxis ?? 0,
+    pointerSource: content.pointerSource ?? 0,
+    buttonTilt: content.buttonTilt ?? 45,
+    deadzones: deadzones ?? [8, 8],
+  };
+  const isValid = typeof name === 'string' && name.trim() !== '' && !name.includes('\0')
+    && isWithin(mode, 0, MODES.length - 1)
+    && Array.isArray(buttons) && buttons.length === MODES.length
+    && buttons.every((actions, index) => Array.isArray(actions) && actions.length === PAD_BUTTONS.length
+      && actions.every((action) => MODE_ACTIONS[index].includes(action)))
+    && isWithin(profile.tiltStep, 0, TILT_STEP_MAX)
+    && isWithin(profile.tiltAxis, 0, TILT_AXES.length - 1)
+    && isWithin(profile.pointerSource, 0, POINTER_SOURCES.length - 1)
+    && isWithin(profile.buttonTilt, 1, 90)
+    && Array.isArray(profile.deadzones) && profile.deadzones.length === 2
+    && profile.deadzones.every((percent) => isWithin(percent, 1, 50));
+  if (!isValid) throw new Error('O arquivo do perfil está incompleto ou tem valores que a ESP não aceita.');
+  return profile;
+}
+
+// The name, shortened to fit the ESP and numbered when it is taken.
+function freeProfileName(name) {
+  const size = (text) => new TextEncoder().encode(text).length;
+  for (let number = 1; ; number++) {
+    const suffix = number > 1 ? ` ${number}` : '';
+    const letters = [...name.trim()];
+    while (size(letters.join('') + suffix) > PROFILE_NAME_SIZE) letters.pop();
+    const candidate = letters.join('').trimEnd() + suffix;
+    if (!profiles.names.includes(candidate)) return candidate;
+  }
+}
+
+// The commands that turn a copy of the active profile into this one.
+function profileCommands(profile) {
+  const commands = [];
+  profile.buttons.forEach((actions, mode) => actions.forEach((action, button) => {
+    if (action !== buttonMap[mode][button]) commands.push([COMMAND_SET_BUTTON, mode, button, action]);
+  }));
+  commands.push([COMMAND_SET_TILT_STEP, profile.tiltStep]);
+  if (tiltAxis !== null) commands.push([COMMAND_SET_TILT_AXIS, profile.tiltAxis]);
+  if (extras) {
+    commands.push([COMMAND_SET_POINTER_SOURCE, profile.pointerSource], [COMMAND_SET_BUTTON_TILT, profile.buttonTilt]);
+  }
+  if (sticks) commands.push([COMMAND_SET_STICK_DEADZONES, ...profile.deadzones]);
+  commands.push([COMMAND_SET_MODE, profile.mode]);
+  return commands;
+}
+
+async function importProfile(file) {
+  let profile;
+  try {
+    profile = parseProfileFile(await file.text());
+  } catch (error) {
+    say(error.message, true);
+    return;
+  }
+  const previous = profiles.active;
+  const slot = profiles.names.findIndex((name) => !name); // Where the ESP puts a new profile.
+  const name = freeProfileName(profile.name);
+  $('panel').inert = true;
+  say(`Importando ${name}…`);
+  let failure = null;
+  try {
+    await enqueue(async () => {
+      await writeCommand([COMMAND_CREATE_PROFILE, ...new TextEncoder().encode(name)]);
+      try {
+        for (const bytes of profileCommands(profile)) await writeCommand(bytes);
+      } catch (error) {
+        await writeCommand([COMMAND_SELECT_PROFILE, previous]);
+        await writeCommand([COMMAND_DELETE_PROFILE, slot]);
+        throw error;
+      }
+    });
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    if (command) await reloadSettings();
+  } catch (error) {
+    failure ??= error;
+  } finally {
+    $('panel').inert = false;
+  }
+  if (!command) say('A conexão caiu durante a importação. Conecte de novo e confira o perfil.', true);
+  else if (failure) say(`Não consegui importar o perfil: ${failure.message}`, true);
+  else say(`Perfil ${name} importado e ativo.`);
+}
+
+let measurement = null; // { start, samples, pauses, seen, longest, uptime, radio, wakeLock } while measuring
+let measurements = loadMeasurements(); // Newest first
+
+function loadMeasurements() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MEASUREMENTS_KEY));
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveMeasurements(newest) {
+  measurements = newest.slice(0, MAX_MEASUREMENTS);
+  try {
+    localStorage.setItem(MEASUREMENTS_KEY, JSON.stringify(measurements));
+  } catch {
+    // Without storage they last until the page closes.
+  }
+  renderMeasurements();
+}
+
+function renderMeasurements() {
+  $('measurements').hidden = measurements.length === 0;
+  $('clear-measurements').disabled = measurements.length === 0;
+  $('measurements').tBodies[0].replaceChildren(...measurements.map((result) => {
+    const [wiiPeriod, queue, gamepadPeriod] = result.radio;
+    const row = document.createElement('tr');
+    const cells = [`Wii ${Math.round(1000 / wiiPeriod)}, controle ${Math.round(1000 / gamepadPeriod)}`,
+      result.wiiHz, result.pauses, `${result.longest} ms`].map((text) => {
+      const cell = document.createElement('td');
+      cell.textContent = text;
+      return cell;
+    });
+    const details = document.createElement('small');
+    const time = new Date(result.at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    details.textContent = `${queue ? `Fila ${queue}` : 'Sem trava'} · ${time}`;
+    cells[0].append(details);
+    row.append(...cells);
+    return row;
+  }));
+}
+
+function startMeasuring() {
+  if (!last.wii || !last.gamepad) {
+    say('Para medir, conecte o controle e o Wii.', true);
+    return;
+  }
+  const current = { samples: [], pauses: 0, seen: null, longest: 0, uptime: last.uptime, radio: extras.radio };
+  measurement = current;
+  $('measure').textContent = 'Parar a medição';
+  say('Medindo por 30 segundos. Continue jogando e deixe esta tela aberta.');
+  // A phone that locks its screen stops the page.
+  navigator.wakeLock?.request('screen').then((lock) => {
+    if (measurement === current) current.wakeLock = lock;
+    else lock.release();
+  }).catch(() => {});
+}
+
+function stopMeasuring(reason) {
+  if (!measurement) return;
+  measurement.wakeLock?.release();
+  measurement = null;
+  $('measure').textContent = 'Medir 30 segundos';
+  if (reason) say(reason, true);
+}
+
+// Only notifications of newer firmware carry the pauses; see renderPauses.
+function recordSample(view) {
+  if (!measurement || view.byteLength < PAUSES_OFFSET + 4) return;
+  if (!last.wii || !last.gamepad || last.uptime < measurement.uptime) {
+    stopMeasuring('A medição parou porque uma conexão caiu.');
+    return;
+  }
+  const seen = view.getUint16(PAUSES_OFFSET, true);
+  if (measurement.seen === null) {
+    measurement.start = Date.now();
+  } else {
+    measurement.pauses += (seen - measurement.seen + 0x10000) % 0x10000;
+    measurement.longest = Math.max(measurement.longest, view.getUint8(PAUSES_OFFSET + 2));
+    measurement.samples.push(last.timing.wiiHz);
+  }
+  measurement.seen = seen;
+  measurement.uptime = last.uptime;
+  const elapsed = Date.now() - measurement.start;
+  if (elapsed < MEASUREMENT_MS) {
+    $('measure').textContent = `Parar (${Math.ceil((MEASUREMENT_MS - elapsed) / 1000)} s)`;
+    return;
+  }
+  const { samples, pauses: count, longest, radio } = measurement;
+  const wiiHz = Math.round(samples.reduce((sum, hz) => sum + hz, 0) / samples.length);
+  stopMeasuring();
+  saveMeasurements([{ at: Date.now(), radio, wiiHz, pauses: count, longest }, ...measurements]);
+  say(`Medição pronta: ${wiiHz} envios por segundo e ${count} pausas em 30 segundos.`);
 }
 
 async function resetButtons() {
@@ -597,7 +935,7 @@ async function resetButtons() {
   if (!confirm(`Voltar todos os botões do modo ${MODES[mode].name} ao padrão?`)) return;
   if (!(await send([COMMAND_RESET_BUTTONS, mode]))) return;
   try {
-    buttonMap = parseButtonMap(await statusSource.readValue());
+    buttonMap = parseButtonMap(await enqueue(() => statusSource.readValue()));
     renderButtons(last.mode);
     say('Botões restaurados.');
   } catch (error) {
@@ -671,14 +1009,16 @@ function addEvent(text) {
   while ($('events').children.length > MAX_EVENTS) $('events').lastChild.remove();
 }
 
+function dropReason(reason) {
+  const code = `código 0x${reason.toString(16).padStart(2, '0')}`;
+  return DROP_REASONS[reason] ? `${DROP_REASONS[reason]} (${code})` : code;
+}
+
 function describeChanges(before, now) {
   if (now.uptime < before.uptime) addEvent('A ESP reiniciou');
   if (now.mode !== before.mode) addEvent(`Modo: ${MODES[now.mode]?.name ?? now.mode}`);
   if (now.gamepad !== before.gamepad) addEvent(now.gamepad ? 'Controle conectado' : 'Controle desconectado');
-  if (now.wii !== before.wii) {
-    const code = `0x${now.reason.toString(16).padStart(2, '0')}`;
-    addEvent(now.wii ? 'Wii conectado' : `Wii desconectado (código ${code})`);
-  }
+  if (now.wii !== before.wii) addEvent(now.wii ? 'Wii conectado' : `Wii desconectado: ${dropReason(now.reason)}`);
   if (now.syncing && !before.syncing) addEvent('Esperando o SYNC do Wii');
 }
 
@@ -696,13 +1036,16 @@ function render(status) {
   setValue('player', status.wii && player !== undefined ? String(player + 1) : 'Nenhum');
   setValue('uptime', formatUptime(status.uptime));
   setValue('wii-drops', String(status.wiiDrops));
+  $('drop-reason-row').hidden = status.wiiDrops === 0;
+  setValue('drop-reason', dropReason(status.reason));
   setValue('gamepad-drops', String(status.gamepadDrops));
   setValue('heap', `${status.heapKb} KB`);
   renderTiming(status.timing);
   if (extras) {
     extras.pointerSource = status.pointerSource; // A button may have switched it.
   }
-  renderPointer(status.mode);
+  renderPointer();
+  renderModeSettings(status.mode);
   if (status.mode !== last?.mode) renderButtons(status.mode);
   if (status.syncing) say('Aperte o botão SYNC vermelho do Wii agora.');
   else if (last?.syncing) say('Conectado à ESP.');
@@ -719,24 +1062,65 @@ function onStatus(view) {
   }
 }
 
+// Bluetooth takes one operation at a time, so each waits for those before it.
+let lastOperation = Promise.resolve();
+function enqueue(operation) {
+  const result = lastOperation.then(operation);
+  lastOperation = result.catch(() => {});
+  return result;
+}
+
+const writeCommand = (bytes) => command.writeValueWithResponse(new Uint8Array(bytes));
+
 async function send(bytes) {
   try {
-    await command.writeValueWithResponse(new Uint8Array(bytes));
-    return true;
+    await enqueue(() => writeCommand(bytes));
+    return last !== null;
   } catch (error) {
-    say(`A ESP não aceitou o comando: ${error.message}`, true);
+    if (command) say(`A ESP não aceitou o comando: ${error.message}`, true); // Else it already says that it disconnected.
     return false;
   }
 }
 
+// Shows a setting again once its last change is through, so that an earlier one does not undo it on the screen.
+const changesInFlight = new Map();
+async function applyChange(bytes, onApplied, renderSetting) {
+  changesInFlight.set(renderSetting, (changesInFlight.get(renderSetting) ?? 0) + 1);
+  const applied = await send(bytes);
+  changesInFlight.set(renderSetting, changesInFlight.get(renderSetting) - 1);
+  if (applied) onApplied();
+  if (!changesInFlight.get(renderSetting)) renderSetting();
+}
+
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+
+function showTab(selected) {
+  tabs.forEach((tab) => {
+    const isSelected = tab === selected;
+    tab.setAttribute('aria-selected', String(isSelected));
+    tab.tabIndex = isSelected ? 0 : -1;
+    $(tab.getAttribute('aria-controls')).hidden = !isSelected;
+  });
+  if (window.scrollY > $('bar').offsetTop) window.scrollTo(0, document.querySelector('header').offsetHeight);
+}
+
+function moveBetweenTabs(event) {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  const next = tabs[(tabs.indexOf(event.target) + step + tabs.length) % tabs.length];
+  showTab(next);
+  next.focus();
+}
+
 function showConnected(connected) {
-  $('panel').hidden = !connected;
+  $('panel').hidden = document.querySelector('[role="tablist"]').hidden = !connected;
   $('connect').textContent = connected ? 'Desconectar' : 'Conectar';
   $('connect').classList.toggle('primary', !connected);
   $('connect').disabled = false;
 }
 
 function onDisconnected() {
+  stopMeasuring();
   command = null;
   statusSource = null;
   last = null;
@@ -774,6 +1158,7 @@ async function connect() {
       if (view.byteLength > STICKS_OFFSET + 2) return; // Reading the settings raises this event too.
       renderPauses(view);
       renderStickPositions(view);
+      recordSample(view);
     });
     await status.startNotifications();
     showConnected(true);
@@ -802,9 +1187,26 @@ $('sync').addEventListener('click', () => {
   if (confirm('Isso desconecta o Wii para parear de novo. Continuar?')) send([COMMAND_SYNC]);
 });
 
+$('export-profile').addEventListener('click', exportProfile);
+$('import-profile').addEventListener('click', () => $('profile-file').click());
+$('profile-file').addEventListener('change', () => {
+  const [file] = $('profile-file').files;
+  if (file) importProfile(file);
+  $('profile-file').value = ''; // So that the same file can be picked again.
+});
+$('measure').addEventListener('click', () => (measurement ? stopMeasuring('Medição cancelada.') : startMeasuring()));
+$('clear-measurements').addEventListener('click', () => saveMeasurements([]));
+tabs.forEach((tab) => {
+  tab.addEventListener('click', () => showTab(tab));
+  tab.addEventListener('keydown', moveBetweenTabs);
+});
+showTab(tabs[0]);
+renderMeasurements();
+navigator.serviceWorker?.register('sw.js').catch(() => {}); // Without it the page still works, but only online.
+
 if (!navigator.bluetooth) {
   $('connect').disabled = true;
-  say('Este navegador não tem Bluetooth para páginas. Abra no Chrome do Android.', true);
+  say('Este navegador não tem Bluetooth para páginas. Abra no Chrome do Android ou do computador.', true);
 }
 </script>
 </body>

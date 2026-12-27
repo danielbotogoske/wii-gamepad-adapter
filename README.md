@@ -133,8 +133,9 @@ applies at once and is stored in flash.
   a server, and it only reaches an adapter within Bluetooth range.
 - The adapter asks for no password: anyone in range can open the panel and change
   its settings. Set `ADAPTER_ENABLE_PANEL 0` in `main/main.c` to leave it out.
-- Its source is `web/index.html`. To host your own copy, serve it over HTTPS,
-  which Web Bluetooth needs.
+- Its source is the `web/` folder. To host your own copy, serve all of it over
+  HTTPS, which Web Bluetooth needs.
+- Chrome can install it as an app, and once opened it also works without internet.
 
 The panel also sets which way the sideways remote tilts: all axes, left and
 right only, or forwards and backwards only. A button can do the same while it
@@ -160,6 +161,10 @@ Mode, buttons, pointer and tilt belong to a profile, and there is room for 8.
 Changes go to the active profile. Light bar colours and
 report rates are shared by all profiles. Firmware from before these settings
 cannot read profiles saved by this one, and starts over with the default.
+
+**Exportar** saves the active profile to a file, and **Importar** creates a
+profile from one. The panel can also measure the reports to the Wii for 30
+seconds and keep the results, to compare report rates.
 
 ## Buttons on the adapter
 
