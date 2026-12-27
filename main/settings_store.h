@@ -4,6 +4,7 @@
 #define SETTINGS_STORE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "light_color.h"
@@ -36,6 +37,10 @@ typedef struct {
 bool radio_timing_is_valid(radio_timing_t timing);
 radio_timing_t settings_load_radio_timing(void);
 void settings_save_radio_timing(radio_timing_t timing);
+
+/** The last log lines, see session_log.h. Returns the length; 0 when there are none. */
+size_t settings_load_log(char *out, size_t size);
+void settings_save_log(const char *text, size_t length);
 
 /** 1 yes, 0 no, -1 not stored yet. */
 int8_t settings_load_gamepad_known(void);

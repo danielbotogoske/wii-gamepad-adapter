@@ -48,6 +48,7 @@
 #include "gamepad_search.h"
 #include "input_map.h"
 #include "profile.h"
+#include "session_log.h"
 #include "settings_store.h"
 #include "status_service.h"
 #include "wiimote.h"
@@ -156,6 +157,18 @@ static int64_t s_motion_us;
 
 /* Timing for the phone panel, measured once a second. */
 #define TIMING_WINDOW_MS 1000
+/* The log is stored twice after the Wii is lost: at once, because the Wii may
+ * be about to cut the power, and when it had time to come back. */
+#define LOG_SAVE_SOON_MS 300
+#define LOG_SAVE_LATE_MS 10000
+#define LOG_RATES_PERIOD_MS 15000
+#define LOG_SLOW_PERIOD_MS 3000
+#define SLOW_WII_RATE_HZ 100
+#define STALLED_WII_RATE_HZ 10
+static int64_t s_log_save_soon_ms = -1;
+static int64_t s_log_save_late_ms = -1;
+static int64_t s_log_rates_ms;
+static bool s_wii_stalled;
 static struct {
     int64_t since_ms;
     uint32_t gamepad_reports;
@@ -347,6 +360,12 @@ static void on_wii_connected(void *user)
     pad_set_leds(s_wii_leds);
 }
 
+static void store_log_soon(void)
+{
+    s_log_save_soon_ms = now_ms() + LOG_SAVE_SOON_MS;
+    s_log_save_late_ms = now_ms() + LOG_SAVE_LATE_MS;
+}
+
 static void on_wii_disconnected(void *user)
 {
     (void)user;
@@ -362,6 +381,9 @@ static void on_wii_disconnected(void *user)
     bool ours = s_we_dropped_wii;
     s_we_dropped_wii = false;
     ESP_LOGI(TAG, "Wii disconnected (reason 0x%02x%s)", reason, ours ? ", by us" : "");
+    if (!ours) {
+        store_log_soon();
+    }
     if (ours || s_pad == NULL) {
         return;
     }
@@ -604,6 +626,37 @@ static uint8_t battery_percent(void)
     return (uint8_t)(percent > 100 ? 100 : percent);
 }
 
+static void log_rates(int64_t now, const wiimote_stats_t *wii)
+{
+    if (!s_wii_connected) {
+        s_wii_stalled = false;
+        return;
+    }
+    const bool stalled = s_timing.wii_rate_hz < STALLED_WII_RATE_HZ;
+    const int64_t period = s_timing.wii_rate_hz < SLOW_WII_RATE_HZ ? LOG_SLOW_PERIOD_MS : LOG_RATES_PERIOD_MS;
+    if (now - s_log_rates_ms >= period || stalled != s_wii_stalled) {
+        s_log_rates_ms = now;
+        ESP_LOGI(TAG, "Rates: Wii %u/s, gap %u ms, waiting %u, sniff %u; gamepad %u/s", s_timing.wii_rate_hz,
+                 (unsigned)(wii->longest_pause_us / 1000), wiimote_btstack_console_queue(),
+                 wiimote_btstack_console_sniff_interval(), s_timing.gamepad_rate_hz);
+    }
+    if (stalled && !s_wii_stalled) {
+        store_log_soon();
+    }
+    s_wii_stalled = stalled;
+}
+
+static void tick_log(int64_t now)
+{
+    if (s_log_save_soon_ms >= 0 && now >= s_log_save_soon_ms) {
+        s_log_save_soon_ms = -1;
+        session_log_save();
+    } else if (s_log_save_late_ms >= 0 && now >= s_log_save_late_ms) {
+        s_log_save_late_ms = -1;
+        session_log_save();
+    }
+}
+
 static void measure_timing(int64_t now)
 {
     const int64_t elapsed = now - s_timing.since_ms;
@@ -623,6 +676,7 @@ static void measure_timing(int64_t now)
         s_timing.button_delay_us = wii.button_delay_us / wii.button_changes;
         s_timing.button_delay_max_us = wii.button_delay_max_us;
     }
+    log_rates(now, &wii);
     s_timing.gamepad_reports = 0;
     s_timing.since_ms = now;
 }
@@ -1139,6 +1193,7 @@ static void tick(btstack_timer_source_t *ts)
     }
 #if ADAPTER_ENABLE_PANEL && ADAPTER_ENABLE_BLE
     measure_timing(now);
+    tick_log(now);
     status_service_tick(now);
 #endif
     if (s_pad != NULL) {
@@ -1172,6 +1227,7 @@ int app_main(void)
 
     /* 1. BTstack with the ESP32 VHCI controller (also sets up NVS + TLV). */
     btstack_init();
+    session_log_start();
 
     /* 2. WiimoteAnything before Bluepad32, so it sees the console first.
      *    Non-console traffic on the HID PSMs goes to Bluepad32. */

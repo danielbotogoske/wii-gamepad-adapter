@@ -28,6 +28,22 @@ index 4a1495f..56a8713 100644
  /** The ESP32 is master of the console link (BTstack; false when unknown). */
  bool wiimote_link_is_master(void);
  /**
+diff --git a/include/wiimote_btstack.h b/include/wiimote_btstack.h
+index 1754e76..d6230a7 100644
+--- a/include/wiimote_btstack.h
++++ b/include/wiimote_btstack.h
+@@ -50,6 +50,11 @@ void wiimote_btstack_set_fallback_handler(btstack_packet_handler_t handler);
+  */
+ void wiimote_btstack_tune_link(hci_con_handle_t handle, const bd_addr_t addr);
+ 
++/** Packets that wait for the radio on the console link. BTstack thread only. */
++uint8_t wiimote_btstack_console_queue(void);
++/** The console link's sniff interval in slots of 0.625 ms; 0 = active mode. */
++uint16_t wiimote_btstack_console_sniff_interval(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/src/wiimote.c b/src/wiimote.c
 index 3603725..e333e18 100644
 --- a/src/wiimote.c
@@ -153,7 +169,7 @@ index 3603725..e333e18 100644
      return ESP_OK;
  }
 diff --git a/src/wiimote_bt_btstack.inc b/src/wiimote_bt_btstack.inc
-index 585b9a8..14acafd 100644
+index 585b9a8..eb47473 100644
 --- a/src/wiimote_bt_btstack.inc
 +++ b/src/wiimote_bt_btstack.inc
 @@ -60,7 +60,6 @@ static const char *TAG = "wiimote_bt";
@@ -164,7 +180,29 @@ index 585b9a8..14acafd 100644
  #define WM_TLV_TAG_HOST 0x57694948u /* 'WiIH' */
  
  #define WM_COD 0x002504u
-@@ -180,7 +179,9 @@ static int s_policy_count;
+@@ -140,6 +139,21 @@ static bool s_link_master; /* our role on the console link, from ROLE_CHANGE */
+ static btstack_timer_source_t s_connect_watchdog;
+ #define WM_CONNECT_TIMEOUT_MS 15000
+ 
++/* A console gives a real remote a fixed appointment on the radio every 5 ms
++ * (sniff mode: 8 slots of 0.625 ms, one attempt, no timeout) as soon as it has
++ * connected. That is what keeps its 200 reports per second even. The console
++ * normally asks for it; if it has not, we do. */
++#define WM_SNIFF_INTERVAL_SLOTS 8
++#define WM_SNIFF_ATTEMPT_SLOTS 1
++#define WM_SNIFF_TIMEOUT_SLOTS 0
++#define WM_SNIFF_WAIT_MS 1500
++#define WM_SNIFF_MAX_REQUESTS 5
++/* An appointment carries about one report, so a queue never drains by itself. */
++#define WM_SNIFF_REPORT_QUEUE 4
++static btstack_timer_source_t s_sniff_timer;
++static uint16_t s_sniff_interval; /* in force on the console link; 0 = active mode */
++static uint8_t s_sniff_requests;
++
+ /* Incoming host-stack (gamepad) channels held back until the link reaches the
+  * host stack's GAP security level, as its own PSM services would have done.
+  * Our PSM services are level 0 because the console must never be challenged. */
+@@ -180,7 +194,9 @@ static int s_policy_count;
   * polls each slave; a slave (the gamepad) can only send when polled, so a
   * long poll interval is pure input latency. QoS Setup asks for a short one. */
  #ifndef WIIMOTE_QOS_LATENCY_US
@@ -175,7 +213,7 @@ index 585b9a8..14acafd 100644
  #endif
  #define WM_QOS_BEST_EFFORT 0x01
  #define WM_QOS_GUARANTEED 0x02
-@@ -319,7 +320,7 @@ static void claim_link(const bd_addr_t addr, bool outgoing)
+@@ -319,7 +335,7 @@ static void claim_link(const bd_addr_t addr, bool outgoing)
  static void report_timer_cb(btstack_timer_source_t *ts)
  {
      flush_reports();
@@ -184,7 +222,7 @@ index 585b9a8..14acafd 100644
      btstack_run_loop_add_timer(ts);
  }
  
-@@ -330,7 +331,7 @@ static void report_timer_start(void)
+@@ -330,7 +346,7 @@ static void report_timer_start(void)
      }
      s_report_timer_active = true;
      btstack_run_loop_set_timer_handler(&s_report_timer, report_timer_cb);
@@ -193,7 +231,61 @@ index 585b9a8..14acafd 100644
      btstack_run_loop_add_timer(&s_report_timer);
  }
  
-@@ -695,6 +696,24 @@ static void note_outputs(uint8_t leds, bool rumble)
+@@ -373,6 +389,43 @@ static uint8_t create_console_channel(uint16_t psm, uint16_t *cid)
+     return status;
+ }
+ 
++static void request_sniff_cb(btstack_timer_source_t *ts)
++{
++    (void)ts;
++    if (!s_link_up || s_sniff_interval != 0) {
++        return;
++    }
++    if (s_sniff_requests >= WM_SNIFF_MAX_REQUESTS) {
++        ESP_LOGW(TAG, "No sniff mode on the console link; sending whenever the radio is free");
++        return;
++    }
++    s_sniff_requests++;
++    gap_sniff_mode_enter(s_link_handle, WM_SNIFF_INTERVAL_SLOTS, WM_SNIFF_INTERVAL_SLOTS, WM_SNIFF_ATTEMPT_SLOTS,
++                         WM_SNIFF_TIMEOUT_SLOTS);
++    btstack_run_loop_set_timer(&s_sniff_timer, WM_SNIFF_WAIT_MS);
++    btstack_run_loop_add_timer(&s_sniff_timer);
++}
++
++/* Give the console time to ask for sniff mode before we do. */
++static void schedule_sniff_request(void)
++{
++    btstack_run_loop_remove_timer(&s_sniff_timer);
++    btstack_run_loop_set_timer_handler(&s_sniff_timer, request_sniff_cb);
++    btstack_run_loop_set_timer(&s_sniff_timer, WM_SNIFF_WAIT_MS);
++    btstack_run_loop_add_timer(&s_sniff_timer);
++}
++
++static void note_console_mode(uint8_t status, uint8_t mode, uint16_t interval)
++{
++    ESP_LOGI(TAG, "Console link: mode %u, interval %u slots (status 0x%02x)", mode, interval, status);
++    if (status != ERROR_CODE_SUCCESS) {
++        return; /* nothing changed; the timer asks again */
++    }
++    /* A console that ends sniff mode, as when it shuts down, has its way. */
++    s_sniff_interval = mode == ACL_CONNECTION_MODE_SNIFF ? interval : 0;
++    btstack_run_loop_remove_timer(&s_sniff_timer);
++}
++
+ static void release_link(void)
+ {
+     bool was_up = s_link_up;
+@@ -380,6 +433,9 @@ static void release_link(void)
+     s_link_outgoing = false;
+     s_link_up = false;
+     s_link_handle = HCI_CON_HANDLE_INVALID;
++    s_sniff_interval = 0;
++    s_sniff_requests = 0;
++    btstack_run_loop_remove_timer(&s_sniff_timer);
+     s_cid_control = 0;
+     s_cid_interrupt = 0;
+     s_control_open = false;
+@@ -695,6 +751,27 @@ static void note_outputs(uint8_t leds, bool rumble)
      }
  }
  
@@ -202,7 +294,10 @@ index 585b9a8..14acafd 100644
 +static bool console_is_behind(void)
 +{
 +    const hci_connection_t *link = hci_connection_for_handle(s_link_handle);
-+    const uint8_t queue = wiimote_report_queue();
++    uint8_t queue = wiimote_report_queue();
++    if (s_sniff_interval != 0 && (queue == 0 || queue > WM_SNIFF_REPORT_QUEUE)) {
++        queue = WM_SNIFF_REPORT_QUEUE;
++    }
 +    if (queue == 0 || link == NULL || link->num_packets_sent < queue) {
 +        return false;
 +    }
@@ -218,7 +313,7 @@ index 585b9a8..14acafd 100644
  static void flush_reports(void)
  {
      uint8_t pkt[32];
-@@ -728,13 +747,17 @@ static void flush_reports(void)
+@@ -728,13 +805,17 @@ static void flush_reports(void)
          bool more_queued;
          wiimote_proto_t *proto;
  
@@ -239,7 +334,7 @@ index 585b9a8..14acafd 100644
               * keeps the console link from monopolising the radio. */
              if (more_queued) {
                  l2cap_request_can_send_now_event(s_cid_interrupt);
-@@ -754,6 +777,9 @@ static void flush_reports(void)
+@@ -754,6 +835,9 @@ static void flush_reports(void)
              break;
          }
          l2cap_send(s_cid_interrupt, pkt, (uint16_t)n);
@@ -249,7 +344,17 @@ index 585b9a8..14acafd 100644
      }
  
      if (have_outputs) {
-@@ -1194,6 +1220,15 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+@@ -874,6 +958,9 @@ static void on_channels_up(void)
+              s_cid_control, s_cid_interrupt, s_link_outgoing ? "we paged it" : "it paged us");
+     report_timer_start();
+     btstack_run_loop_remove_timer(&s_connect_watchdog);
++    if (s_sniff_interval == 0) {
++        schedule_sniff_request();
++    }
+     /* No role switch request here: a Wii refuses it (0x0c) only after ~17 s,
+      * and the link carries no data while the request is pending. The Wii is
+      * master of its link, exactly as with a real remote. */
+@@ -1194,6 +1281,15 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
          break;
      }
  
@@ -265,6 +370,50 @@ index 585b9a8..14acafd 100644
      case HCI_EVENT_QOS_SETUP_COMPLETE: {
          if (size < 23) {
              break;
+@@ -1250,8 +1346,9 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+                 ESP_LOGI(TAG, "ACL to console up (handle 0x%04x, ESP32 is %s)", handle,
+                          s_link_master ? "master" : "slave");
+                 if (s_fallback != NULL && s_link_outgoing && s_link_master) {
+-                    /* Keep it that way after setup (no role switch), no sniff. */
+-                    queue_link_policy(handle, 0);
++                    /* Keep it that way after setup (no role switch), but accept
++                     * the sniff mode the console asks for. */
++                    queue_link_policy(handle, LM_LINK_POLICY_ENABLE_SNIFF_MODE);
+                     /* No QoS here: as master we send to the Wii whenever we
+                      * like; the poll interval only delays its LED/rumble
+                      * reports, and the radio time is better left to the
+@@ -1299,6 +1396,13 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+         break;
+     }
+ 
++    case HCI_EVENT_MODE_CHANGE:
++        if (s_link_claimed && hci_event_mode_change_get_handle(packet) == s_link_handle) {
++            note_console_mode(hci_event_mode_change_get_status(packet), hci_event_mode_change_get_mode(packet),
++                              hci_event_mode_change_get_interval(packet));
++        }
++        break;
++
+     case HCI_EVENT_ROLE_CHANGE: {
+         bd_addr_t addr;
+         hci_event_role_change_get_bd_addr(packet, addr);
+@@ -1484,6 +1588,17 @@ void wiimote_btstack_set_fallback_handler(btstack_packet_handler_t handler)
+     s_fallback = handler;
+ }
+ 
++uint8_t wiimote_btstack_console_queue(void)
++{
++    const hci_connection_t *link = hci_connection_for_handle(s_link_handle);
++    return link != NULL ? (uint8_t)link->num_packets_sent : 0;
++}
++
++uint16_t wiimote_btstack_console_sniff_interval(void)
++{
++    return s_sniff_interval;
++}
++
+ void wiimote_btstack_tune_link(hci_con_handle_t handle, const bd_addr_t addr)
+ {
+     if (handle == HCI_CON_HANDLE_INVALID || gap_get_connection_type(handle) != GAP_CONNECTION_ACL ||
 diff --git a/src/wiimote_internal.h b/src/wiimote_internal.h
 index 67dad66..7707671 100644
 --- a/src/wiimote_internal.h
@@ -389,7 +538,7 @@ index cb707e0..3eb538a 100644
      uint8_t last_payload_len;
      bool have_last_payload;
 diff --git a/tests/test_btstack_backend.c b/tests/test_btstack_backend.c
-index 90bbf41..5ff72c9 100644
+index 90bbf41..966f2fb 100644
 --- a/tests/test_btstack_backend.c
 +++ b/tests/test_btstack_backend.c
 @@ -39,6 +39,10 @@ bool wiimote_ready(void) { return true; }
@@ -403,7 +552,24 @@ index 90bbf41..5ff72c9 100644
  void wiimote_note_rumble(bool on) { (void)on; }
  void wiimote_note_sync_ended(void) { g_sync_ended++; }
  void wiimote_set_connected(bool up)
-@@ -170,6 +174,8 @@ uint8_t l2cap_disconnect(uint16_t cid) { (void)cid; return 0; }
+@@ -132,6 +136,16 @@ int gap_pin_code_response_binary(const bd_addr_t addr, const uint8_t *pin, uint8
+ static int g_role_requests, g_security_requests, g_disconnects;
+ static hci_con_handle_t g_security_handle;
+ static gap_security_level_t g_link_level = LEVEL_0;
++static uint16_t g_sniff_interval;
++static int g_sniff_requests;
++uint8_t gap_sniff_mode_enter(hci_con_handle_t h, uint16_t min, uint16_t max, uint16_t attempt, uint16_t timeout)
++{
++    (void)h;
++    CHECK(min == max && attempt == 1 && timeout == 0);
++    g_sniff_interval = max;
++    g_sniff_requests++;
++    return 0;
++}
+ uint8_t gap_request_role(const bd_addr_t addr, hci_role_t role) { (void)addr; (void)role; g_role_requests++; return 0; }
+ void gap_request_security_level(hci_con_handle_t h, gap_security_level_t l) { (void)l; g_security_handle = h; g_security_requests++; }
+ static gap_security_level_t g_gap_level = LEVEL_2, g_level_at_create = LEVEL_2;
+@@ -170,6 +184,8 @@ uint8_t l2cap_disconnect(uint16_t cid) { (void)cid; return 0; }
  static bool g_can_send = true;
  bool l2cap_can_send_packet_now(uint16_t cid) { (void)cid; return g_can_send; }
  static int g_can_send_requests;
@@ -412,7 +578,38 @@ index 90bbf41..5ff72c9 100644
  uint8_t l2cap_request_can_send_now_event(uint16_t cid) { (void)cid; g_can_send_requests++; return 0; }
  static uint8_t g_sent[64][32];
  static uint16_t g_sent_cid[64];
-@@ -525,6 +531,39 @@ static void test_wii_sync_and_hid(void)
+@@ -224,12 +240,14 @@ static void run_main_thread(void)
+ /* Only the report timer is observed through g_timer_armed. */
+ static bool g_timer_armed;
+ static bool g_watchdog_armed;
++static bool g_sniff_timer_armed;
+ void btstack_run_loop_set_timer_handler(btstack_timer_source_t *ts, void (*fn)(btstack_timer_source_t *)) { ts->process = fn; }
+ void btstack_run_loop_set_timer(btstack_timer_source_t *ts, uint32_t ms) { (void)ts; (void)ms; }
+ static void set_armed(btstack_timer_source_t *ts, bool on)
+ {
+     if (ts == &s_report_timer) g_timer_armed = on;
+     if (ts == &s_connect_watchdog) g_watchdog_armed = on;
++    if (ts == &s_sniff_timer) g_sniff_timer_armed = on;
+ }
+ void btstack_run_loop_add_timer(btstack_timer_source_t *ts) { set_armed(ts, true); }
+ int btstack_run_loop_remove_timer(btstack_timer_source_t *ts) { set_armed(ts, false); return 1; }
+@@ -321,6 +339,15 @@ static uint8_t ev_pin_request(const bd_addr_t a)
+     return ev[0];
+ }
+ 
++static void ev_mode_change(uint16_t handle, uint8_t status, uint8_t mode, uint16_t interval)
++{
++    uint8_t ev[8] = {HCI_EVENT_MODE_CHANGE, 6, status};
++    little_endian_store_16(ev, 3, handle);
++    ev[5] = mode;
++    little_endian_store_16(ev, 6, interval);
++    emit_hci(ev, sizeof(ev));
++}
++
+ static void ev_disconnect(uint16_t handle)
+ {
+     uint8_t ev[6] = {HCI_EVENT_DISCONNECTION_COMPLETE, 4, 0};
+@@ -525,6 +552,48 @@ static void test_wii_sync_and_hid(void)
          CHECK(find_sent(0x32) >= 0);
      }
  
@@ -438,6 +635,15 @@ index 90bbf41..5ff72c9 100644
 +        flush_reports();
 +        CHECK(g_sent_count == 1);
 +        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, false);
++        /* In sniff mode the queue stays short even so. */
++        g_link.num_packets_sent = WM_SNIFF_REPORT_QUEUE + 1;
++        s_sniff_interval = 8;
++        g_sent_count = 0;
++        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, true);
++        flush_reports();
++        CHECK(g_sent_count == 0);
++        s_sniff_interval = 0;
++        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, false);
 +        g_queue = 2;
 +    }
 +    g_link.num_packets_sent = 0;
@@ -452,3 +658,43 @@ index 90bbf41..5ff72c9 100644
      /* SET_REPORT on the control channel gets a handshake. */
      g_sent_count = 0;
      {
+@@ -666,6 +735,30 @@ static void test_wii_disconnect_and_reconnect(void)
+         CHECK(g_connected);
+     }
+ 
++    /* The console did not ask for sniff mode: we do, a few times. */
++    CHECK(g_sniff_timer_armed);
++    g_sniff_requests = 0;
++    request_sniff_cb(&s_sniff_timer);
++    CHECK(g_sniff_requests == 1 && g_sniff_interval == 8);
++    ev_mode_change(0x0090, ERROR_CODE_COMMAND_DISALLOWED, 0, 0);
++    CHECK(s_sniff_interval == 0);
++    for (int i = 0; i < 10; i++) {
++        request_sniff_cb(&s_sniff_timer);
++    }
++    CHECK(g_sniff_requests == WM_SNIFF_MAX_REQUESTS);
++    /* Another link's mode is not ours. Once in sniff mode, nothing to ask. */
++    ev_mode_change(0x0077, 0, ACL_CONNECTION_MODE_SNIFF, 8);
++    CHECK(s_sniff_interval == 0);
++    s_sniff_requests = 0;
++    ev_mode_change(0x0090, 0, ACL_CONNECTION_MODE_SNIFF, 8);
++    CHECK(wiimote_btstack_console_sniff_interval() == 8);
++    request_sniff_cb(&s_sniff_timer);
++    CHECK(g_sniff_requests == WM_SNIFF_MAX_REQUESTS);
++    /* When the console ends it, we do not insist. */
++    ev_mode_change(0x0090, 0, 0, 0);
++    CHECK(s_sniff_interval == 0);
++    CHECK(!g_sniff_timer_armed);
++
+     /* Console closes both channels: we drop the baseband link like a remote. */
+     {
+         int d = g_disconnects;
+@@ -674,7 +767,7 @@ static void test_wii_disconnect_and_reconnect(void)
+         l2cap_closed(s_cid_control);
+         CHECK(g_disconnects == d + 1);
+         ev_disconnect(0x0090);
+-        CHECK(!s_link_claimed);
++        CHECK(!s_link_claimed && s_sniff_interval == 0);
+     }
+ 
+     /* Console is off: page times out. */
