@@ -55,6 +55,9 @@
   .rows input[type="color"] { flex: 0 0 72px; height: 44px; padding: 4px; background: var(--page);
                               border: 1px solid var(--line); border-radius: 8px; }
   .rows input[type="color"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .slider { display: flex; align-items: center; gap: 12px; flex: 0 1 65%; min-width: 0; min-height: 44px; }
+  .slider input { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .slider output { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   #reset-buttons { width: 100%; margin-top: 12px; }
   .note { margin-top: 8px; color: var(--muted); font-size: .875rem; }
@@ -89,13 +92,23 @@
     <section id="colors">
       <h2>Cor da barra de luz</h2>
       <div id="color-list" class="rows"></div>
-      <p class="note">Vale para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.</p>
+      <div id="brightness-row" class="rows" style="margin-top:12px">
+        <label>Brilho<span class="slider"><input type="range" id="brightness" min="0" max="100" step="5"><output id="brightness-value"></output></span></label>
+      </div>
+      <p class="note">Vale para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.<span id="brightness-note"> Brilho em 0% apaga a luz.</span></p>
     </section>
     <section id="buttons">
       <h2>Botões no modo <span id="buttons-mode"></span></h2>
       <div id="button-list" class="rows"></div>
       <p class="note">Cada mudança vale na hora e fica salva na ESP. PS é sempre HOME, e os atalhos com Share continuam funcionando.</p>
       <button id="reset-buttons">Restaurar os botões deste modo</button>
+    </section>
+    <section id="sticks">
+      <h2>Zona morta dos analógicos</h2>
+      <div class="rows"><label>Esquerdo, em %<input type="number" id="left-deadzone" min="1" max="50" step="1" inputmode="numeric"></label>
+        <label>Direito, em %<input type="number" id="right-deadzone" min="1" max="50" step="1" inputmode="numeric"></label></div>
+      <p id="stick-positions" class="note"></p>
+      <p class="note">Solte os analógicos e use um número um pouco acima do que aparece aqui. Um valor baixo responde a movimentos menores; se for baixo demais, o personagem ou o ponteiro anda sozinho. O normal é 8. Fica salvo no perfil.</p>
     </section>
     <section id="pointer">
       <h2>Ponteiro (mãozinha)</h2>
@@ -172,12 +185,15 @@ const COMMAND_SET_COLOR = 10;
 const COMMAND_SET_POINTER_SOURCE = 11;
 const COMMAND_SET_RADIO_TIMING = 12;
 const COMMAND_SET_BUTTON_TILT = 13;
+const COMMAND_SET_STICK_DEADZONES = 14;
+const COMMAND_SET_BRIGHTNESS = 15;
 const TILT_STEP_MAX = 45; // Degrees; 0 moves smoothly.
 const OLD_TILT_STEP_MAX = 30;
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
 const TIMING_OFFSET = 16; // Older firmware ends here.
 const PAUSES_OFFSET = 20; // In notifications; what is read has the settings there.
+const STICKS_OFFSET = PAUSES_OFFSET + 4; // Likewise.
 const MAX_EVENTS = 30;
 const MODES = [
   { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
@@ -285,7 +301,7 @@ function renderTiltStep() {
 }
 
 // The whole number in a field, or null after telling what it accepts.
-function readDegrees(id) {
+function readWholeNumber(id) {
   const { value, min, max } = $(id);
   const degrees = Number(value);
   if (value !== '' && Number.isInteger(degrees) && degrees >= Number(min) && degrees <= Number(max)) return degrees;
@@ -307,7 +323,7 @@ function renderTiltPositions() {
 }
 
 async function changeTiltStep() {
-  const degrees = readDegrees('tilt-step');
+  const degrees = readWholeNumber('tilt-step');
   if (degrees !== null && await send([COMMAND_SET_TILT_STEP, degrees])) {
     tiltStep = degrees;
     say(`Passo da inclinação: ${tiltStepName(degrees).toLowerCase()}.`);
@@ -331,6 +347,8 @@ async function changeTiltAxis() {
 
 let profiles = null; // { active, names } with '' for a free slot, or null on older firmware
 let colors = null; // likewise: [mode] -> '#rrggbb'
+
+let sticks = null; // likewise: { deadzones: [left, right], brightness }
 
 const colorInputs = MODES.map(({ name }, mode) => {
   const label = document.createElement('label');
@@ -380,6 +398,59 @@ function parseExtras(view) {
   return { pointerSource, radio: [wiiPeriod, wiiQueue, gamepadPeriod], buttonTilt };
 }
 
+function parseSticks(view) {
+  if (!extras) return null;
+  const offset = PROFILES_OFFSET + 2 + profiles.names.length * PROFILE_NAME_SIZE + MODES.length * 3 + 5;
+  if (view.byteLength < offset + 3) return null;
+  return { deadzones: [view.getUint8(offset), view.getUint8(offset + 1)], brightness: view.getUint8(offset + 2) };
+}
+
+const deadzoneInputs = ['left-deadzone', 'right-deadzone'].map($);
+
+function renderDeadzones() {
+  $('sticks').hidden = !sticks;
+  deadzoneInputs.forEach((input, stick) => { input.value = sticks?.deadzones[stick] ?? ''; });
+}
+
+async function changeDeadzones() {
+  const deadzones = [];
+  for (const { id } of deadzoneInputs) {
+    const percent = readWholeNumber(id);
+    if (percent === null) return renderDeadzones();
+    deadzones.push(percent);
+  }
+  if (await send([COMMAND_SET_STICK_DEADZONES, ...deadzones])) {
+    sticks.deadzones = deadzones;
+    say(`Zona morta: esquerdo ${deadzones[0]}%, direito ${deadzones[1]}%.`);
+  }
+  renderDeadzones();
+}
+
+// Only notifications carry where the sticks are, about once per second.
+function renderStickPositions(view) {
+  if (view.byteLength < STICKS_OFFSET + 2) return;
+  const [left, right] = [0, 1].map((stick) => view.getUint8(STICKS_OFFSET + stick));
+  $('stick-positions').textContent = last.gamepad
+    ? `Agora, sem a zona morta: esquerdo em ${left}%, direito em ${right}%.`
+    : 'Ligue o controle para ver a posição dos analógicos.';
+}
+
+function renderBrightness() {
+  $('brightness-row').hidden = $('brightness-note').hidden = !sticks;
+  if (!sticks) return;
+  $('brightness').value = sticks.brightness;
+  $('brightness-value').textContent = `${sticks.brightness}%`;
+}
+
+async function changeBrightness() {
+  const brightness = Number($('brightness').value);
+  if (await send([COMMAND_SET_BRIGHTNESS, brightness])) {
+    sticks.brightness = brightness;
+    say(brightness ? `Brilho da luz: ${brightness}%.` : 'Luz apagada.');
+  }
+  renderBrightness();
+}
+
 function renderPointer(mode) {
   $('pointer').hidden = !extras || mode !== 2;
   $('pointer-source').value = extras?.pointerSource ?? '';
@@ -404,7 +475,7 @@ async function changePointerSource() {
 }
 
 async function changeButtonTilt() {
-  const degrees = readDegrees('button-tilt');
+  const degrees = readWholeNumber('button-tilt');
   if (degrees !== null && await send([COMMAND_SET_BUTTON_TILT, degrees])) {
     extras.buttonTilt = degrees;
     say(`Os botões agora inclinam até ${degrees} graus.`);
@@ -459,12 +530,15 @@ function readSettings(view) {
   profiles = parseProfiles(view);
   colors = parseColors(view);
   extras = parseExtras(view);
+  sticks = parseSticks(view);
   buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
   renderTiltStep();
   renderTiltAxis();
   renderProfiles();
   renderColors();
   renderExtras();
+  renderDeadzones();
+  renderBrightness();
   renderPointer(view.getUint8(1));
 }
 
@@ -670,6 +744,7 @@ function onDisconnected() {
   profiles = null;
   colors = null;
   extras = null;
+  sticks = null;
   pauses = null;
   showConnected(false);
   say('Desconectado da ESP. O controle e o Wii continuam funcionando.');
@@ -694,8 +769,11 @@ async function connect() {
     readSettings(first);
     onStatus(first);
     status.addEventListener('characteristicvaluechanged', (event) => {
-      onStatus(event.target.value);
-      renderPauses(event.target.value);
+      const view = event.target.value;
+      onStatus(view);
+      if (view.byteLength > STICKS_OFFSET + 2) return; // Reading the settings raises this event too.
+      renderPauses(view);
+      renderStickPositions(view);
     });
     await status.startNotifications();
     showConnected(true);
@@ -714,6 +792,9 @@ $('tilt-axis').addEventListener('change', changeTiltAxis);
 $('profile').addEventListener('change', selectProfile);
 $('pointer-source').addEventListener('change', changePointerSource);
 $('button-tilt').addEventListener('change', changeButtonTilt);
+deadzoneInputs.forEach((input) => input.addEventListener('change', changeDeadzones));
+$('brightness').addEventListener('input', () => { $('brightness-value').textContent = `${$('brightness').value}%`; });
+$('brightness').addEventListener('change', changeBrightness);
 $('create-profile').addEventListener('click', createProfile);
 $('delete-profile').addEventListener('click', deleteProfile);
 $('reset-buttons').addEventListener('click', resetButtons);

@@ -41,6 +41,9 @@ typedef struct {
 /** Little endian, in the order above. */
 void wii_pauses_pack(const wii_pauses_t *pauses, uint8_t out[ADAPTER_PAUSES_SIZE]);
 
+/** The sticks before their deadzone, stick_percent_t: follows the pauses. */
+#define ADAPTER_STICKS_SIZE 2
+
 /**
  * Little endian: 0 version, 1 mode, 2 flags (1 gamepad, 2 Wii, 4 syncing,
  * 8 and 16 pointer_source_t), 3 battery, 4 player LEDs, 5 disconnect reason, 6 uptime (4), 10 Wii drops

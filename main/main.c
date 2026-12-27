@@ -127,7 +127,8 @@ static uint8_t s_gamepad_battery;
 static uint16_t s_wii_drops;
 static uint16_t s_gamepad_drops;
 
-static uni_gamepad_t s_gamepad; /* Last report. */
+static uni_gamepad_t s_gamepad; /* Last report, with the deadzones applied. */
+static stick_percent_t s_sticks; /* Before the deadzones. */
 static controller_mode_t s_mode = PROFILE_DEFAULT_MODE;
 static controller_mode_t s_mode_wanted;
 static int64_t s_mode_combo_since_ms = -1;
@@ -140,6 +141,7 @@ static profile_t s_profile; /* The active one, with the latest changes. */
 static profile_list_t s_profiles;
 static radio_timing_t s_radio_timing;
 static failing_gamepads_t s_failing_gamepads;
+static uint8_t s_brightness = LIGHT_BRIGHTNESS_MAX;
 /* Light bar per mode: blue, green, orange. */
 static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
     [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
@@ -293,7 +295,7 @@ static void pad_set_leds(uint8_t mask)
     }
     if (s_pad->report_parser.set_lightbar_color != NULL) {
         /* The mode's color, dimmed while the Wii is not connected. */
-        const light_color_t color = s_colors[s_mode];
+        const light_color_t color = light_color_dimmed(s_colors[s_mode], s_brightness);
         const int divisor = s_wii_connected ? 1 : DIM_LIGHT_DIVISOR;
         s_pad->report_parser.set_lightbar_color(s_pad, color.red / divisor, color.green / divisor,
                                                 color.blue / divisor);
@@ -518,6 +520,7 @@ static void update_motion(const uni_gamepad_t *gp)
 static void release_all_inputs(void)
 {
     memset(&s_gamepad, 0, sizeof(s_gamepad));
+    s_sticks = (stick_percent_t){0};
     send_buttons(&s_gamepad);
     update_motion(&s_gamepad);
 }
@@ -651,6 +654,11 @@ static void panel_get_pauses(wii_pauses_t *out)
     *out = s_timing.wii_pauses;
 }
 
+static stick_percent_t panel_get_sticks(void)
+{
+    return s_sticks;
+}
+
 static bool panel_set_mode(uint8_t mode)
 {
     if (mode >= CONTROLLER_MODE_COUNT) {
@@ -714,6 +722,16 @@ static bool panel_set_button_tilt(uint8_t degrees)
         return false;
     }
     s_profile.button_tilt_deg = degrees;
+    save_profile_soon();
+    return true;
+}
+
+static bool panel_set_stick_deadzones(stick_percent_t deadzones)
+{
+    if (!stick_deadzone_is_valid(deadzones.left) || !stick_deadzone_is_valid(deadzones.right)) {
+        return false;
+    }
+    s_profile.stick_deadzones = deadzones;
     save_profile_soon();
     return true;
 }
@@ -816,9 +834,26 @@ static bool panel_set_color(uint8_t mode, light_color_t color)
     return true;
 }
 
+static uint8_t panel_get_brightness(void)
+{
+    return s_brightness;
+}
+
+static bool panel_set_brightness(uint8_t percent)
+{
+    if (percent > LIGHT_BRIGHTNESS_MAX) {
+        return false;
+    }
+    s_brightness = percent;
+    settings_save_brightness(percent);
+    pad_set_leds(s_wii_leds);
+    return true;
+}
+
 static const status_service_callbacks_t s_panel_callbacks = {
     .get_status = panel_get_status,
     .get_pauses = panel_get_pauses,
+    .get_sticks = panel_get_sticks,
     .set_mode = panel_set_mode,
     .start_sync = start_sync,
     .set_button = panel_set_button,
@@ -834,6 +869,9 @@ static const status_service_callbacks_t s_panel_callbacks = {
     .set_color = panel_set_color,
     .set_pointer_source = panel_set_pointer_source,
     .set_button_tilt = panel_set_button_tilt,
+    .set_stick_deadzones = panel_set_stick_deadzones,
+    .get_brightness = panel_get_brightness,
+    .set_brightness = panel_set_brightness,
     .get_radio_timing = panel_get_radio_timing,
     .set_radio_timing = panel_set_radio_timing,
 };
@@ -977,10 +1015,12 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
     if (d != s_pad || ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD) {
         return;
     }
-    const uni_gamepad_t *gp = &ctl->gamepad;
+    const uni_gamepad_t *gp = &s_gamepad;
 
     s_timing.gamepad_reports++;
-    s_gamepad = *gp;
+    s_gamepad = ctl->gamepad;
+    s_sticks = sticks_deflection(&s_gamepad);
+    sticks_apply_deadzones(&s_gamepad, s_profile.stick_deadzones);
     s_gamepad_battery = ctl->battery;
 
     if (ctl->battery != UNI_CONTROLLER_BATTERY_NOT_AVAILABLE && ctl->battery != s_battery_sent) {
@@ -1138,6 +1178,7 @@ int app_main(void)
     wiimote_btstack_set_fallback_handler(uni_bt_packet_handler);
     settings_load_profiles(&s_profiles, &s_profile);
     settings_load_colors(s_colors);
+    s_brightness = settings_load_brightness();
     s_gamepad_known = settings_load_gamepad_known();
     s_mode = (controller_mode_t)s_profile.mode;
     ESP_LOGI(TAG, "Profile %u: %.*s", s_profiles.active, PROFILE_NAME_SIZE, s_profile.name);

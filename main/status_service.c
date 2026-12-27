@@ -44,7 +44,8 @@ static int64_t s_sent_ms;
 
 #define COLORS_SIZE (CONTROLLER_MODE_COUNT * sizeof(light_color_t))
 #define SETTINGS_SIZE \
-    (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE + 1 + sizeof(radio_timing_t) + 1)
+    (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE + 1 + \
+     sizeof(radio_timing_t) + 1 + sizeof(stick_percent_t) + 1)
 
 static void pack_settings(uint8_t out[SETTINGS_SIZE])
 {
@@ -65,7 +66,10 @@ static void pack_settings(uint8_t out[SETTINGS_SIZE])
     const radio_timing_t timing = s_callbacks.get_radio_timing();
     memcpy(out, &timing, sizeof(timing));
     out += sizeof(timing);
-    *out = profile->button_tilt_deg;
+    *out++ = profile->button_tilt_deg;
+    *out++ = profile->stick_deadzones.left;
+    *out++ = profile->stick_deadzones.right;
+    *out = s_callbacks.get_brightness();
 }
 
 static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t offset, uint8_t *buffer, uint16_t size)
@@ -140,6 +144,10 @@ static bool command_is_done(const uint8_t *data, uint16_t size)
         return count == 3 && s_callbacks.set_radio_timing((radio_timing_t){args[0], args[1], args[2]});
     case STATUS_COMMAND_SET_BUTTON_TILT:
         return count == 1 && s_callbacks.set_button_tilt(args[0]);
+    case STATUS_COMMAND_SET_STICK_DEADZONES:
+        return count == 2 && s_callbacks.set_stick_deadzones((stick_percent_t){args[0], args[1]});
+    case STATUS_COMMAND_SET_BRIGHTNESS:
+        return count == 1 && s_callbacks.set_brightness(args[0]);
     default:
         return false;
     }
@@ -190,7 +198,7 @@ void status_service_init(const status_service_callbacks_t *callbacks)
 void status_service_tick(int64_t now_ms)
 {
     adapter_status_t status;
-    uint8_t packed[ADAPTER_STATUS_SIZE + ADAPTER_PAUSES_SIZE];
+    uint8_t packed[ADAPTER_STATUS_SIZE + ADAPTER_PAUSES_SIZE + ADAPTER_STICKS_SIZE];
     uint16_t size = ADAPTER_STATUS_SIZE;
     if (s_subscriber == HCI_CON_HANDLE_INVALID) {
         return;
@@ -205,6 +213,9 @@ void status_service_tick(int64_t now_ms)
         wii_pauses_t pauses;
         s_callbacks.get_pauses(&pauses);
         wii_pauses_pack(&pauses, packed + ADAPTER_STATUS_SIZE);
+        const stick_percent_t sticks = s_callbacks.get_sticks();
+        packed[ADAPTER_STATUS_SIZE + ADAPTER_PAUSES_SIZE] = sticks.left;
+        packed[ADAPTER_STATUS_SIZE + ADAPTER_PAUSES_SIZE + 1] = sticks.right;
         size = sizeof(packed);
     }
     /* Busy: the next tick tries again. */

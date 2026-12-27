@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-#define STICK_DEADZONE 0.08f
+#define STICK_FULL 512.0f /* Bluepad32: -512..511 */
 #define STICK_AS_DPAD_THRESHOLD 0.5f
 #define PRESSED_THRESHOLD 0.85f
 
@@ -90,24 +90,48 @@ static float clampf(float value, float lo, float hi)
     return value < lo ? lo : (value > hi ? hi : value);
 }
 
+static float stick_deflection(int32_t x, int32_t y)
+{
+    return hypotf((float)x, (float)y) / STICK_FULL;
+}
+
+static uint8_t to_percent(float part)
+{
+    return (uint8_t)ceilf(clampf(part, 0.0f, 1.0f) * 100.0f);
+}
+
+stick_percent_t sticks_deflection(const uni_gamepad_t *gp)
+{
+    return (stick_percent_t){
+        .left = to_percent(stick_deflection(gp->axis_x, gp->axis_y)),
+        .right = to_percent(stick_deflection(gp->axis_rx, gp->axis_ry)),
+    };
+}
+
+static void apply_deadzone(int32_t *x, int32_t *y, uint8_t percent)
+{
+    const float deadzone = (float)percent / 100.0f;
+    const float deflection = stick_deflection(*x, *y);
+    float factor = 0.0f;
+    if (deflection > deadzone) {
+        factor = (deflection - deadzone) / (1.0f - deadzone) / deflection;
+    }
+    *x = lroundf((float)*x * factor);
+    *y = lroundf((float)*y * factor);
+}
+
+void sticks_apply_deadzones(uni_gamepad_t *gp, stick_percent_t deadzones)
+{
+    apply_deadzone(&gp->axis_x, &gp->axis_y, deadzones.left);
+    apply_deadzone(&gp->axis_rx, &gp->axis_ry, deadzones.right);
+}
+
 static void stick(int32_t raw_x, int32_t raw_y, float *out_x, float *out_y)
 {
-    /* Bluepad32: -512..511, +y is down. Wii: -1..1, +y is up. */
-    float x = (float)raw_x / 512.0f;
-    float y = -(float)raw_y / 512.0f;
-    float mag = sqrtf(x * x + y * y);
-    if (mag < STICK_DEADZONE) {
-        *out_x = 0.0f;
-        *out_y = 0.0f;
-        return;
-    }
-    /* Radial deadzone, rescaled so the edge still reaches full deflection. */
-    float scale = (mag - STICK_DEADZONE) / (1.0f - STICK_DEADZONE) / mag;
-    if (mag * scale > 1.0f) {
-        scale = 1.0f / mag;
-    }
-    *out_x = x * scale;
-    *out_y = y * scale;
+    /* Bluepad32: +y is down. Wii: -1..1, +y is up. The corners lie beyond the circle. */
+    const float size = fmaxf(stick_deflection(raw_x, raw_y), 1.0f) * STICK_FULL;
+    *out_x = (float)raw_x / size;
+    *out_y = -(float)raw_y / size;
 }
 
 wiimote_extension_t controller_mode_extension(controller_mode_t mode)

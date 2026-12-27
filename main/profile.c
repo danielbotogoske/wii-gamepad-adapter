@@ -12,8 +12,21 @@ void profile_reset(profile_t *profile)
         .tilt_axis = TILT_AXIS_ALL,
         .pointer_source = POINTER_SOURCE_BOTH,
         .button_tilt_deg = BUTTON_TILT_DEFAULT,
+        .stick_deadzones = {STICK_DEADZONE_DEFAULT, STICK_DEADZONE_DEFAULT},
     };
     button_map_reset_all(&profile->buttons);
+}
+
+bool stick_deadzone_is_valid(uint8_t percent)
+{
+    return percent >= STICK_DEADZONE_MIN && percent <= STICK_DEADZONE_MAX;
+}
+
+static void repair_deadzone(uint8_t *percent)
+{
+    if (!stick_deadzone_is_valid(*percent)) {
+        *percent = STICK_DEADZONE_DEFAULT;
+    }
 }
 
 void profile_repair(profile_t *profile)
@@ -36,6 +49,8 @@ void profile_repair(profile_t *profile)
     if (profile->button_tilt_deg == 0 || profile->button_tilt_deg > BUTTON_TILT_MAX) {
         profile->button_tilt_deg = BUTTON_TILT_DEFAULT;
     }
+    repair_deadzone(&profile->stick_deadzones.left);
+    repair_deadzone(&profile->stick_deadzones.right);
     button_map_repair(&profile->buttons);
 }
 
