@@ -159,7 +159,7 @@ static struct {
     uint32_t gamepad_reports;
     uint16_t gamepad_rate_hz;
     uint16_t wii_rate_hz;
-    uint8_t wii_pauses;
+    wii_pauses_t wii_pauses;
     uint32_t button_delay_us;
     uint32_t button_delay_max_us;
 } s_timing = {.button_delay_us = ADAPTER_DELAY_UNKNOWN, .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
@@ -611,7 +611,10 @@ static void measure_timing(int64_t now)
     wiimote_take_stats(&wii);
     s_timing.gamepad_rate_hz = (uint16_t)(s_timing.gamepad_reports * 1000 / elapsed);
     s_timing.wii_rate_hz = (uint16_t)(wii.reports * 1000 / elapsed);
-    s_timing.wii_pauses = (uint8_t)(s_timing.wii_pauses + wii.pauses);
+    const uint32_t longest_ms = wii.longest_pause_us / 1000;
+    s_timing.wii_pauses.count = (uint16_t)(s_timing.wii_pauses.count + wii.pauses);
+    s_timing.wii_pauses.longest_ms = longest_ms > UINT8_MAX ? UINT8_MAX : (uint8_t)longest_ms;
+    s_timing.wii_pauses.largest_completion = (uint8_t)wii.largest_completion;
     /* Without a button press, keep showing the last measurement. */
     if (wii.button_changes > 0) {
         s_timing.button_delay_us = wii.button_delay_us / wii.button_changes;
@@ -638,10 +641,14 @@ static void panel_get_status(adapter_status_t *out)
         .free_heap_kb = (uint16_t)(esp_get_free_heap_size() / 1024),
         .gamepad_rate_hz = s_timing.gamepad_rate_hz,
         .wii_rate_hz = s_timing.wii_rate_hz,
-        .wii_pauses = s_timing.wii_pauses,
         .button_delay_us = s_timing.button_delay_us,
         .button_delay_max_us = s_timing.button_delay_max_us,
     };
+}
+
+static void panel_get_pauses(wii_pauses_t *out)
+{
+    *out = s_timing.wii_pauses;
 }
 
 static bool panel_set_mode(uint8_t mode)
@@ -811,6 +818,7 @@ static bool panel_set_color(uint8_t mode, light_color_t color)
 
 static const status_service_callbacks_t s_panel_callbacks = {
     .get_status = panel_get_status,
+    .get_pauses = panel_get_pauses,
     .set_mode = panel_set_mode,
     .start_sync = start_sync,
     .set_button = panel_set_button,

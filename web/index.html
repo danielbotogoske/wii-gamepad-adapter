@@ -127,14 +127,15 @@
         <div><dt>Pior atraso recente</dt><dd id="button-delay-max"></dd></div>
         <div><dt>Leituras do controle</dt><dd id="gamepad-rate"></dd></div>
         <div><dt>Envios ao Wii</dt><dd id="wii-rate"></dd></div>
-        <div id="pauses-row"><dt>Pausas nos envios</dt><dd id="pauses"></dd></div>
+        <div id="pauses-row" hidden><dt>Pausas nos envios</dt><dd id="pauses"></dd></div>
+        <div id="longest-pause-row" hidden><dt>Maior intervalo recente</dt><dd id="longest-pause"></dd></div>
       </dl>
       <div id="radio" class="rows" style="margin-top:12px">
         <label>Enviar ao Wii<select id="wii-period"></select></label>
         <label>Envios na fila<select id="wii-queue"></select></label>
         <label>Ler o controle<select id="gamepad-period"></select></label>
       </div>
-      <p id="radio-note" class="note">São metas: o rádio pode entregar menos, e os números acima mostram o que ele entregou. Cada pausa dura mais que um quadro do jogo e pode fazer a mãozinha piscar; a contagem recomeça a cada mudança. Mais envios na fila podem aumentar o ritmo, mas também o atraso. A leitura só muda no DualShock 4. Vale para todos os perfis.</p>
+      <p id="radio-note" class="note">São metas: o rádio pode entregar menos, e os números acima mostram o que ele entregou. Cada pausa dura mais que um quadro do jogo e pode fazer a mãozinha piscar; a contagem recomeça a cada mudança. Em Envios na fila, um número pequeno segura o ritmo; o melhor é Sem trava. A leitura só muda no DualShock 4. Vale para todos os perfis.</p>
       <p class="note">Não inclui o atraso do Bluetooth, do jogo e da TV. Feche o painel para jogar: ele usa o mesmo rádio.</p>
     </section>
     <section>
@@ -176,6 +177,7 @@ const OLD_TILT_STEP_MAX = 30;
 const BATTERY_UNKNOWN = 0xff;
 const DELAY_UNKNOWN = 0xff;
 const TIMING_OFFSET = 16; // Older firmware ends here.
+const PAUSES_OFFSET = 20; // In notifications; what is read has the settings there.
 const MAX_EVENTS = 30;
 const MODES = [
   { name: 'Wii Remote deitado', hint: 'Share + esquerda' },
@@ -197,7 +199,7 @@ const EXTRA_ACTIONS = [25, 26, 27]; // Only with firmware that knows the extra s
 const POINTER_SOURCES = ['Giroscópio e analógico', 'Só analógico direito', 'Só giroscópio']; // Same order as pointer_source_t.
 const MAX_POSITIONS_SHOWN = 10;
 const WII_PERIODS = [5, 6, 7, 8, 10]; // Milliseconds, as are the gamepad's.
-const WII_QUEUES = [1, 2, 3, 4, 6, 8];
+const WII_QUEUES = [0, 2, 4, 8]; // 0: no limit.
 const GAMEPAD_PERIODS = [4, 5, 6, 8, 10];
 const COMMON_ACTIONS = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
 const MODE_ACTIONS = [
@@ -361,7 +363,7 @@ function parseColors(view) {
 let pauses = null; // { count, since } on this page, or null before the first status
 
 const rateName = (period) => `${Math.round(1000 / period)} por segundo`;
-const radioSelects = [['wii-period', WII_PERIODS, rateName], ['wii-queue', WII_QUEUES, String],
+const radioSelects = [['wii-period', WII_PERIODS, rateName], ['wii-queue', WII_QUEUES, (queue) => (queue ? String(queue) : 'Sem trava')],
   ['gamepad-period', GAMEPAD_PERIODS, rateName]].map(([id, values, nameOf]) => {
   $(id).append(...values.map((value) => new Option(nameOf(value), value)));
   $(id).addEventListener('change', changeRadio);
@@ -384,7 +386,7 @@ function renderPointer(mode) {
 }
 
 function renderExtras() {
-  ['radio', 'radio-note', 'pauses-row', 'button-tilt-row', 'button-tilt-note'].forEach((id) => { $(id).hidden = !extras; });
+  ['radio', 'radio-note', 'button-tilt-row', 'button-tilt-note'].forEach((id) => { $(id).hidden = !extras; });
   $('tilt-axis').options[TILT_AXIS_NONE].hidden = !extras;
   if (!extras) return;
   $('button-tilt').value = extras.buttonTilt;
@@ -420,12 +422,19 @@ async function changeRadio() {
   renderExtras();
 }
 
-// The ESP counts modulo 16; this page adds up.
-function countPauses(status) {
+// Only notifications of newer firmware carry this, after the status.
+function renderPauses(view) {
+  const known = view.byteLength >= PAUSES_OFFSET + 4;
+  $('pauses-row').hidden = $('longest-pause-row').hidden = !known;
+  if (!known) return;
   const now = Date.now();
-  if (!pauses || status.uptime < (last?.uptime ?? 0)) pauses = { count: 0, since: now, seen: status.pauses };
-  pauses.count += (status.pauses - pauses.seen + 16) % 16;
-  pauses.seen = status.pauses;
+  const seen = view.getUint16(PAUSES_OFFSET, true);
+  if (!pauses || last.uptime < pauses.uptime) pauses = { count: 0, since: now, seen };
+  pauses.count += (seen - pauses.seen + 0x10000) % 0x10000;
+  pauses.seen = seen;
+  pauses.uptime = last.uptime;
+  const batch = view.getUint8(PAUSES_OFFSET + 3);
+  setValue('longest-pause', `${view.getUint8(PAUSES_OFFSET + 2)} ms (blocos de ${batch})`);
   setValue('pauses', `${pauses.count} em ${formatUptime(Math.round((now - pauses.since) / 1000))}`);
 }
 
@@ -545,7 +554,6 @@ function parseStatus(view) {
     battery: view.getUint8(3),
     pointerSource: (flags >> 3) & 3,
     leds: view.getUint8(4) & 0x0f,
-    pauses: view.getUint8(4) >> 4,
     reason: view.getUint8(5),
     uptime: view.getUint32(6, true),
     wiiDrops: view.getUint16(10, true),
@@ -619,7 +627,6 @@ function render(status) {
   renderTiming(status.timing);
   if (extras) {
     extras.pointerSource = status.pointerSource; // A button may have switched it.
-    countPauses(status);
   }
   renderPointer(status.mode);
   if (status.mode !== last?.mode) renderButtons(status.mode);
@@ -686,7 +693,10 @@ async function connect() {
     const first = await status.readValue();
     readSettings(first);
     onStatus(first);
-    status.addEventListener('characteristicvaluechanged', (event) => onStatus(event.target.value));
+    status.addEventListener('characteristicvaluechanged', (event) => {
+      onStatus(event.target.value);
+      renderPauses(event.target.value);
+    });
     await status.startNotifications();
     showConnected(true);
   } catch (error) {

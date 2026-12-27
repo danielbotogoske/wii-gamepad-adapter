@@ -11,7 +11,8 @@
 #define KEY_ACTIVE_PROFILE "active"
 #define KEY_COLORS "colors"
 #define KEY_GAMEPAD_KNOWN "pad_known"
-#define KEY_RADIO_TIMING "radio"
+/* "radio" held a queue limit by default, which held the reports back. */
+#define KEY_RADIO_TIMING "radio2"
 /* Profiles of older firmware end after the buttons. */
 #define OLDEST_PROFILE_SIZE offsetof(profile_t, pointer_source)
 /* Written before there were profiles. */
@@ -172,8 +173,8 @@ void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT])
 bool radio_timing_is_valid(radio_timing_t timing)
 {
     /* Slower than 10 ms and frames of the game would pass without a report. */
-    return timing.wii_period_ms >= 5 && timing.wii_period_ms <= 10 && timing.wii_queue >= 1 &&
-           timing.wii_queue <= 8 && timing.gamepad_period_ms >= 1 && timing.gamepad_period_ms <= 20;
+    return timing.wii_period_ms >= 5 && timing.wii_period_ms <= 10 && timing.wii_queue <= 8 &&
+           timing.gamepad_period_ms >= 1 && timing.gamepad_period_ms <= 20;
 }
 
 radio_timing_t settings_load_radio_timing(void)

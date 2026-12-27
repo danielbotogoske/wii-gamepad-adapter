@@ -31,13 +31,15 @@ typedef enum {
  * and the active profile's buttons (modes x buttons), tilt step in degrees and
  * tilt_axis_t. Then come the active slot, the number of slots, their names
  * (PROFILE_NAME_SIZE each, empty = free), a color per mode, pointer_source_t,
- * the fields of radio_timing_t and the button tilt in degrees. New fields go at the end. Notifications carry the status alone. A characteristic of its own
+ * the fields of radio_timing_t and the button tilt in degrees. New fields go at the end. Notifications carry the status and,
+ * when the phone takes more than 20 bytes, wii_pauses_t. A characteristic of its own
  * would be hidden from phones that remember the old service.
  */
 #define STATUS_BUTTON_MAP_VERSION 1
 
 typedef struct {
     void (*get_status)(adapter_status_t *out);
+    void (*get_pauses)(wii_pauses_t *out);
     /** Returns false when the mode does not exist. */
     bool (*set_mode)(uint8_t mode);
     void (*start_sync)(void);
