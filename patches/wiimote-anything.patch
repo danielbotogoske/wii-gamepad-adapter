@@ -153,7 +153,7 @@ index 3603725..e333e18 100644
      return ESP_OK;
  }
 diff --git a/src/wiimote_bt_btstack.inc b/src/wiimote_bt_btstack.inc
-index 585b9a8..2aad1de 100644
+index 585b9a8..7995f2c 100644
 --- a/src/wiimote_bt_btstack.inc
 +++ b/src/wiimote_bt_btstack.inc
 @@ -60,7 +60,6 @@ static const char *TAG = "wiimote_bt";
@@ -164,17 +164,19 @@ index 585b9a8..2aad1de 100644
  #define WM_TLV_TAG_HOST 0x57694948u /* 'WiIH' */
  
  #define WM_COD 0x002504u
-@@ -140,6 +139,21 @@ static bool s_link_master; /* our role on the console link, from ROLE_CHANGE */
+@@ -140,6 +139,23 @@ static bool s_link_master; /* our role on the console link, from ROLE_CHANGE */
  static btstack_timer_source_t s_connect_watchdog;
  #define WM_CONNECT_TIMEOUT_MS 15000
  
 +/* A console gives a real remote a fixed appointment on the radio every 5 ms
 + * (sniff mode: 8 slots of 0.625 ms, one attempt, no timeout) as soon as it has
-+ * connected. That is what keeps its 200 reports per second even. The console
-+ * normally asks for it; if it has not, we do. */
++ * connected. That is what keeps its 200 reports per second even. Our radio
++ * also serves a gamepad, and one attempt leaves no room to repeat a lost
++ * packet. So the console's request is refused, and we ask for the same
++ * interval with more attempts. */
 +#define WM_SNIFF_INTERVAL_SLOTS 8
-+#define WM_SNIFF_ATTEMPT_SLOTS 1
-+#define WM_SNIFF_TIMEOUT_SLOTS 0
++#define WM_SNIFF_ATTEMPT_SLOTS 4
++#define WM_SNIFF_TIMEOUT_SLOTS 1
 +#define WM_SNIFF_WAIT_MS 1500
 +#define WM_SNIFF_MAX_REQUESTS 5
 +/* An appointment carries about one report, so a queue never drains by itself. */
@@ -186,7 +188,7 @@ index 585b9a8..2aad1de 100644
  /* Incoming host-stack (gamepad) channels held back until the link reaches the
   * host stack's GAP security level, as its own PSM services would have done.
   * Our PSM services are level 0 because the console must never be challenged. */
-@@ -180,7 +194,9 @@ static int s_policy_count;
+@@ -180,7 +196,9 @@ static int s_policy_count;
   * polls each slave; a slave (the gamepad) can only send when polled, so a
   * long poll interval is pure input latency. QoS Setup asks for a short one. */
  #ifndef WIIMOTE_QOS_LATENCY_US
@@ -197,7 +199,7 @@ index 585b9a8..2aad1de 100644
  #endif
  #define WM_QOS_BEST_EFFORT 0x01
  #define WM_QOS_GUARANTEED 0x02
-@@ -319,7 +335,7 @@ static void claim_link(const bd_addr_t addr, bool outgoing)
+@@ -319,7 +337,7 @@ static void claim_link(const bd_addr_t addr, bool outgoing)
  static void report_timer_cb(btstack_timer_source_t *ts)
  {
      flush_reports();
@@ -206,7 +208,7 @@ index 585b9a8..2aad1de 100644
      btstack_run_loop_add_timer(ts);
  }
  
-@@ -330,7 +346,7 @@ static void report_timer_start(void)
+@@ -330,7 +348,7 @@ static void report_timer_start(void)
      }
      s_report_timer_active = true;
      btstack_run_loop_set_timer_handler(&s_report_timer, report_timer_cb);
@@ -215,10 +217,12 @@ index 585b9a8..2aad1de 100644
      btstack_run_loop_add_timer(&s_report_timer);
  }
  
-@@ -373,6 +389,44 @@ static uint8_t create_console_channel(uint16_t psm, uint16_t *cid)
+@@ -373,6 +391,46 @@ static uint8_t create_console_channel(uint16_t psm, uint16_t *cid)
      return status;
  }
  
++static void queue_link_policy(hci_con_handle_t handle, uint16_t policy);
++
 +static void request_sniff_cb(btstack_timer_source_t *ts)
 +{
 +    (void)ts;
@@ -230,14 +234,15 @@ index 585b9a8..2aad1de 100644
 +        return;
 +    }
 +    s_sniff_requests++;
++    queue_link_policy(s_link_handle, LM_LINK_POLICY_ENABLE_SNIFF_MODE);
 +    gap_sniff_mode_enter(s_link_handle, WM_SNIFF_INTERVAL_SLOTS, WM_SNIFF_INTERVAL_SLOTS, WM_SNIFF_ATTEMPT_SLOTS,
 +                         WM_SNIFF_TIMEOUT_SLOTS);
 +    btstack_run_loop_set_timer(&s_sniff_timer, WM_SNIFF_WAIT_MS);
 +    btstack_run_loop_add_timer(&s_sniff_timer);
 +}
 +
-+/* Give the console time to ask for sniff mode before we do. */
-+static void expect_sniff(void)
++/* Let the console set the remote up before asking. */
++static void schedule_sniff_request(void)
 +{
 +    btstack_run_loop_remove_timer(&s_sniff_timer);
 +    btstack_run_loop_set_timer_handler(&s_sniff_timer, request_sniff_cb);
@@ -251,16 +256,15 @@ index 585b9a8..2aad1de 100644
 +    if (status != ERROR_CODE_SUCCESS) {
 +        return; /* nothing changed; the timer asks again */
 +    }
++    /* A console that ends sniff mode, as when it shuts down, has its way. */
 +    s_sniff_interval = mode == ACL_CONNECTION_MODE_SNIFF ? interval : 0;
-+    if (s_sniff_interval == 0 && s_link_up) {
-+        expect_sniff();
-+    }
++    btstack_run_loop_remove_timer(&s_sniff_timer);
 +}
 +
  static void release_link(void)
  {
      bool was_up = s_link_up;
-@@ -380,6 +434,9 @@ static void release_link(void)
+@@ -380,6 +438,9 @@ static void release_link(void)
      s_link_outgoing = false;
      s_link_up = false;
      s_link_handle = HCI_CON_HANDLE_INVALID;
@@ -270,7 +274,7 @@ index 585b9a8..2aad1de 100644
      s_cid_control = 0;
      s_cid_interrupt = 0;
      s_control_open = false;
-@@ -695,6 +752,27 @@ static void note_outputs(uint8_t leds, bool rumble)
+@@ -695,6 +756,27 @@ static void note_outputs(uint8_t leds, bool rumble)
      }
  }
  
@@ -298,7 +302,7 @@ index 585b9a8..2aad1de 100644
  static void flush_reports(void)
  {
      uint8_t pkt[32];
-@@ -728,13 +806,17 @@ static void flush_reports(void)
+@@ -728,13 +810,17 @@ static void flush_reports(void)
          bool more_queued;
          wiimote_proto_t *proto;
  
@@ -319,7 +323,7 @@ index 585b9a8..2aad1de 100644
               * keeps the console link from monopolising the radio. */
              if (more_queued) {
                  l2cap_request_can_send_now_event(s_cid_interrupt);
-@@ -754,6 +836,9 @@ static void flush_reports(void)
+@@ -754,6 +840,9 @@ static void flush_reports(void)
              break;
          }
          l2cap_send(s_cid_interrupt, pkt, (uint16_t)n);
@@ -329,17 +333,17 @@ index 585b9a8..2aad1de 100644
      }
  
      if (have_outputs) {
-@@ -874,6 +959,9 @@ static void on_channels_up(void)
+@@ -874,6 +963,9 @@ static void on_channels_up(void)
               s_cid_control, s_cid_interrupt, s_link_outgoing ? "we paged it" : "it paged us");
      report_timer_start();
      btstack_run_loop_remove_timer(&s_connect_watchdog);
 +    if (s_sniff_interval == 0) {
-+        expect_sniff();
++        schedule_sniff_request();
 +    }
      /* No role switch request here: a Wii refuses it (0x0c) only after ~17 s,
       * and the link carries no data while the request is pending. The Wii is
       * master of its link, exactly as with a real remote. */
-@@ -1194,6 +1282,15 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+@@ -1194,6 +1286,15 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
          break;
      }
  
@@ -355,19 +359,17 @@ index 585b9a8..2aad1de 100644
      case HCI_EVENT_QOS_SETUP_COMPLETE: {
          if (size < 23) {
              break;
-@@ -1250,8 +1347,9 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+@@ -1250,7 +1351,8 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                  ESP_LOGI(TAG, "ACL to console up (handle 0x%04x, ESP32 is %s)", handle,
                           s_link_master ? "master" : "slave");
                  if (s_fallback != NULL && s_link_outgoing && s_link_master) {
 -                    /* Keep it that way after setup (no role switch), no sniff. */
--                    queue_link_policy(handle, 0);
-+                    /* Keep it that way after setup (no role switch), but accept
-+                     * the sniff mode the console asks for. */
-+                    queue_link_policy(handle, LM_LINK_POLICY_ENABLE_SNIFF_MODE);
++                    /* Keep it that way after setup (no role switch), and refuse
++                     * the console's sniff mode: request_sniff_cb asks for ours. */
+                     queue_link_policy(handle, 0);
                      /* No QoS here: as master we send to the Wii whenever we
                       * like; the poll interval only delays its LED/rumble
-                      * reports, and the radio time is better left to the
-@@ -1299,6 +1397,13 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
+@@ -1299,6 +1401,13 @@ static void wm_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
          break;
      }
  
@@ -505,7 +507,7 @@ index cb707e0..3eb538a 100644
      uint8_t last_payload_len;
      bool have_last_payload;
 diff --git a/tests/test_btstack_backend.c b/tests/test_btstack_backend.c
-index 90bbf41..c2a4c51 100644
+index 90bbf41..dda46ee 100644
 --- a/tests/test_btstack_backend.c
 +++ b/tests/test_btstack_backend.c
 @@ -39,6 +39,10 @@ bool wiimote_ready(void) { return true; }
@@ -528,7 +530,7 @@ index 90bbf41..c2a4c51 100644
 +uint8_t gap_sniff_mode_enter(hci_con_handle_t h, uint16_t min, uint16_t max, uint16_t attempt, uint16_t timeout)
 +{
 +    (void)h;
-+    CHECK(min == max && attempt == 1 && timeout == 0);
++    CHECK(min == max && attempt == 4 && timeout == 1);
 +    g_sniff_interval = max;
 +    g_sniff_requests++;
 +    return 0;
@@ -545,7 +547,22 @@ index 90bbf41..c2a4c51 100644
  uint8_t l2cap_request_can_send_now_event(uint16_t cid) { (void)cid; g_can_send_requests++; return 0; }
  static uint8_t g_sent[64][32];
  static uint16_t g_sent_cid[64];
-@@ -321,6 +337,15 @@ static uint8_t ev_pin_request(const bd_addr_t a)
+@@ -224,12 +240,14 @@ static void run_main_thread(void)
+ /* Only the report timer is observed through g_timer_armed. */
+ static bool g_timer_armed;
+ static bool g_watchdog_armed;
++static bool g_sniff_timer_armed;
+ void btstack_run_loop_set_timer_handler(btstack_timer_source_t *ts, void (*fn)(btstack_timer_source_t *)) { ts->process = fn; }
+ void btstack_run_loop_set_timer(btstack_timer_source_t *ts, uint32_t ms) { (void)ts; (void)ms; }
+ static void set_armed(btstack_timer_source_t *ts, bool on)
+ {
+     if (ts == &s_report_timer) g_timer_armed = on;
+     if (ts == &s_connect_watchdog) g_watchdog_armed = on;
++    if (ts == &s_sniff_timer) g_sniff_timer_armed = on;
+ }
+ void btstack_run_loop_add_timer(btstack_timer_source_t *ts) { set_armed(ts, true); }
+ int btstack_run_loop_remove_timer(btstack_timer_source_t *ts) { set_armed(ts, false); return 1; }
+@@ -321,6 +339,15 @@ static uint8_t ev_pin_request(const bd_addr_t a)
      return ev[0];
  }
  
@@ -561,7 +578,7 @@ index 90bbf41..c2a4c51 100644
  static void ev_disconnect(uint16_t handle)
  {
      uint8_t ev[6] = {HCI_EVENT_DISCONNECTION_COMPLETE, 4, 0};
-@@ -525,6 +550,48 @@ static void test_wii_sync_and_hid(void)
+@@ -525,6 +552,48 @@ static void test_wii_sync_and_hid(void)
          CHECK(find_sent(0x32) >= 0);
      }
  
@@ -610,11 +627,12 @@ index 90bbf41..c2a4c51 100644
      /* SET_REPORT on the control channel gets a handshake. */
      g_sent_count = 0;
      {
-@@ -666,6 +733,25 @@ static void test_wii_disconnect_and_reconnect(void)
+@@ -666,6 +735,30 @@ static void test_wii_disconnect_and_reconnect(void)
          CHECK(g_connected);
      }
  
-+    /* The console did not ask for sniff mode: we do, a few times. */
++    /* We ask for sniff mode, a few times. */
++    CHECK(g_sniff_timer_armed);
 +    g_sniff_requests = 0;
 +    request_sniff_cb(&s_sniff_timer);
 +    CHECK(g_sniff_requests == 1 && g_sniff_interval == 8);
@@ -632,11 +650,15 @@ index 90bbf41..c2a4c51 100644
 +    CHECK(s_sniff_interval == 8);
 +    request_sniff_cb(&s_sniff_timer);
 +    CHECK(g_sniff_requests == WM_SNIFF_MAX_REQUESTS);
++    /* When the console ends it, we do not insist. */
++    ev_mode_change(0x0090, 0, 0, 0);
++    CHECK(s_sniff_interval == 0);
++    CHECK(!g_sniff_timer_armed);
 +
      /* Console closes both channels: we drop the baseband link like a remote. */
      {
          int d = g_disconnects;
-@@ -674,7 +760,7 @@ static void test_wii_disconnect_and_reconnect(void)
+@@ -674,7 +767,7 @@ static void test_wii_disconnect_and_reconnect(void)
          l2cap_closed(s_cid_control);
          CHECK(g_disconnects == d + 1);
          ev_disconnect(0x0090);
