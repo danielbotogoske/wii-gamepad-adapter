@@ -45,12 +45,14 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
+#include "announcer.h"
 #include "gamepad_search.h"
 #include "input_map.h"
 #include "profile.h"
 #include "session_log.h"
 #include "settings_store.h"
 #include "status_service.h"
+#include "voice.h"
 #include "wiimote.h"
 #include "wiimote_btstack.h"
 
@@ -143,6 +145,8 @@ static profile_list_t s_profiles;
 static radio_timing_t s_radio_timing;
 static failing_gamepads_t s_failing_gamepads;
 static uint8_t s_brightness = LIGHT_BRIGHTNESS_MAX;
+static announcer_t s_announcer = ANNOUNCER_INIT;
+static uint8_t s_voice_volume = VOICE_VOLUME_DEFAULT;
 /* Light bar per mode: blue, green, orange. */
 static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
     [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
@@ -286,6 +290,7 @@ static void forget_everything(void)
     ESP_LOGW(TAG, "Forgetting the Wii and all gamepads");
     wiimote_forget_host();
     if (s_pad != NULL) {
+        voice_abandon();
         uni_hid_device_disconnect(s_pad);
         uni_hid_device_delete(s_pad);
         s_pad = NULL;
@@ -560,6 +565,7 @@ static void switch_mode(controller_mode_t mode)
     ESP_LOGI(TAG, "Mode: %s", controller_mode_name(mode));
     s_mode_pulses_left = (int)mode + 1;
     s_next_pulse_ms = now_ms();
+    announcer_mode_selected(&s_announcer, mode);
     if (mode == s_mode) {
         return;
     }
@@ -611,6 +617,22 @@ static void tick_modes(int64_t now)
         if (s_pad != NULL && s_pad->report_parser.play_dual_rumble != NULL) {
             s_pad->report_parser.play_dual_rumble(s_pad, 0, MODE_PULSE_ON_MS, 0x80, 0xff);
         }
+    }
+}
+
+/* ------------------------------------------------------------- voice -- */
+
+static void tick_voice(int64_t now)
+{
+    const announcer_input_t input = {
+        .can_speak = s_voice_volume > 0 && voice_is_supported(s_pad),
+        /* The motors would drown the voice, and paging leaves it no radio time. */
+        .busy = voice_is_speaking() || s_mode_pulses_left > 0 || now < s_next_pulse_ms || wiimote_is_connecting(),
+        .wii_connected = s_wii_connected,
+    };
+    const voice_clip_t clip = announcer_update(&s_announcer, &input, now);
+    if (clip != VOICE_CLIP_NONE) {
+        voice_say(s_pad, clip, s_voice_volume);
     }
 }
 
@@ -904,6 +926,22 @@ static bool panel_set_brightness(uint8_t percent)
     return true;
 }
 
+static uint8_t panel_get_voice_volume(void)
+{
+    return s_voice_volume;
+}
+
+static bool panel_set_voice_volume(uint8_t percent)
+{
+    if (percent > VOICE_VOLUME_MAX) {
+        return false;
+    }
+    s_voice_volume = percent;
+    settings_save_voice_volume(percent);
+    announcer_mode_selected(&s_announcer, s_mode); /* So that the new volume can be heard. */
+    return true;
+}
+
 static const status_service_callbacks_t s_panel_callbacks = {
     .get_status = panel_get_status,
     .get_pauses = panel_get_pauses,
@@ -926,6 +964,8 @@ static const status_service_callbacks_t s_panel_callbacks = {
     .set_stick_deadzones = panel_set_stick_deadzones,
     .get_brightness = panel_get_brightness,
     .set_brightness = panel_set_brightness,
+    .get_voice_volume = panel_get_voice_volume,
+    .set_voice_volume = panel_set_voice_volume,
     .get_radio_timing = panel_get_radio_timing,
     .set_radio_timing = panel_set_radio_timing,
 };
@@ -997,6 +1037,7 @@ static void adapter_on_device_disconnected(uni_hid_device_t *d)
         return;
     }
     ESP_LOGI(TAG, "Gamepad disconnected");
+    voice_abandon();
     s_pad = NULL;
     s_gamepad_drops++;
     s_gamepad_battery = UNI_CONTROLLER_BATTERY_NOT_AVAILABLE;
@@ -1095,7 +1136,7 @@ static void adapter_on_controller_data(uni_hid_device_t *d, uni_controller_t *ct
     wiimote_send_now();
 
     /* A bonded remote reconnects when a button is pressed. */
-    if (!s_wii_connected && (gp->buttons || gp->misc_buttons || gp->dpad)) {
+    if (!s_wii_connected && !voice_is_speaking() && (gp->buttons || gp->misc_buttons || gp->dpad)) {
         try_connect_wii("button press");
     }
 }
@@ -1162,7 +1203,7 @@ static void tick(btstack_timer_source_t *ts)
     }
 #endif
 
-    if (!s_wii_connected && s_pad != NULL) {
+    if (!s_wii_connected && s_pad != NULL && !voice_is_speaking()) {
         if (s_repage_at_ms >= 0 && now >= s_repage_at_ms) {
             s_repage_at_ms = -1;
             s_last_connect_ms = -RECONNECT_RETRY_MS;
@@ -1188,6 +1229,7 @@ static void tick(btstack_timer_source_t *ts)
 
     update_scanning();
     tick_modes(now);
+    tick_voice(now);
     if (s_save_settings_at_ms >= 0 && now >= s_save_settings_at_ms) {
         save_profile();
     }
@@ -1235,6 +1277,7 @@ int app_main(void)
     settings_load_profiles(&s_profiles, &s_profile);
     settings_load_colors(s_colors);
     s_brightness = settings_load_brightness();
+    s_voice_volume = settings_load_voice_volume(VOICE_VOLUME_DEFAULT);
     s_gamepad_known = settings_load_gamepad_known();
     s_mode = (controller_mode_t)s_profile.mode;
     ESP_LOGI(TAG, "Profile %u: %.*s", s_profiles.active, PROFILE_NAME_SIZE, s_profile.name);

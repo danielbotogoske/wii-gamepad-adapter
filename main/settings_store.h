@@ -24,6 +24,9 @@ void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT]);
 /** Percent, for all modes. */
 uint8_t settings_load_brightness(void);
 void settings_save_brightness(uint8_t percent);
+/** Percent, 0 = the gamepad does not speak. */
+uint8_t settings_load_voice_volume(uint8_t missing);
+void settings_save_voice_volume(uint8_t percent);
 
 /** How often things are sent. Stored in NVS as it is: single bytes only. */
 typedef struct {

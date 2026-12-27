@@ -9,10 +9,11 @@ SRCS := test_input_map.c ../main/input_map.c ../main/button_map.c ../main/profil
 
 .PHONY: test clean
 
-test: test_input_map test_gamepad_search test_log_ring
+test: test_input_map test_gamepad_search test_log_ring test_announcer
 	./test_input_map
 	./test_gamepad_search
 	./test_log_ring
+	./test_announcer
 
 test_input_map: $(SRCS) ../main/input_map.h ../main/button_map.h ../main/profile.h ../main/light_color.h
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(SRCS) -lm
@@ -23,5 +24,8 @@ test_gamepad_search: test_gamepad_search.c ../main/gamepad_search.c ../main/game
 test_log_ring: test_log_ring.c ../main/log_ring.c ../main/session_log.h
 	$(CC) $(CFLAGS) -I../main -o $@ test_log_ring.c ../main/log_ring.c
 
+test_announcer: test_announcer.c ../main/announcer.c ../main/announcer.h
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test_announcer.c ../main/announcer.c
+
 clean:
-	rm -f test_input_map test_gamepad_search test_log_ring
+	rm -f test_input_map test_gamepad_search test_log_ring test_announcer
