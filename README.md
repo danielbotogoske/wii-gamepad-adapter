@@ -197,10 +197,10 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
   pairing), the adapter asks to be its master too, with sniff mode off and a
   short poll interval.
 - The Wii link runs in sniff mode with a 5 ms interval, a fixed place on the
-  radio, as the Wii sets up with a real remote. The Wii allows one attempt per
-  interval, too few for a radio that also serves a gamepad, so the adapter
-  refuses that and asks for the same interval with four. While it holds, at
-  most 4 reports wait in the radio's queue.
+  radio, as the Wii sets up with a real remote. If the Wii does not ask for it,
+  the adapter does. While it holds, at most 4 reports wait in the radio's queue.
+- When the Wii is lost or reports stall, the last 3 KB of the log are stored in
+  flash and printed at the next start as `log:` lines.
 - Gamepad first, then the Wii. Without a gamepad the Wii link is released
   (the pairing is kept).
 

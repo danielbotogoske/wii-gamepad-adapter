@@ -12,6 +12,7 @@
 #define KEY_COLORS "colors"
 #define KEY_BRIGHTNESS "brightness"
 #define KEY_GAMEPAD_KNOWN "pad_known"
+#define KEY_LOG "log"
 /* "radio" held a queue limit by default, which held the reports back. */
 #define KEY_RADIO_TIMING "radio2"
 /* Profiles of older firmware end after the buttons. */
@@ -211,4 +212,25 @@ int8_t settings_load_gamepad_known(void)
 void settings_save_gamepad_known(bool known)
 {
     save_byte(KEY_GAMEPAD_KNOWN, known);
+}
+
+size_t settings_load_log(char *out, size_t size)
+{
+    nvs_handle_t nvs;
+    size_t length = size;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
+        return 0;
+    }
+    if (nvs_get_blob(nvs, KEY_LOG, out, &length) != ESP_OK) {
+        length = 0;
+    }
+    nvs_close(nvs);
+    return length;
+}
+
+void settings_save_log(const char *text, size_t length)
+{
+    if (length > 0) {
+        save_blob(KEY_LOG, text, length);
+    }
 }

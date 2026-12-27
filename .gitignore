@@ -6,3 +6,4 @@ dependencies.lock
 .cache/
 tests/test_input_map
 tests/test_gamepad_search
+tests/test_log_ring
