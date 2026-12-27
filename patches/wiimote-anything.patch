@@ -95,7 +95,7 @@ index 3603725..0a6aa4b 100644
      return ESP_OK;
  }
 diff --git a/src/wiimote_bt_btstack.inc b/src/wiimote_bt_btstack.inc
-index 585b9a8..d8cc824 100644
+index 585b9a8..c63b8e4 100644
 --- a/src/wiimote_bt_btstack.inc
 +++ b/src/wiimote_bt_btstack.inc
 @@ -61,6 +61,7 @@ static const char *TAG = "wiimote_bt";
@@ -111,13 +111,13 @@ index 585b9a8..d8cc824 100644
   * long poll interval is pure input latency. QoS Setup asks for a short one. */
  #ifndef WIIMOTE_QOS_LATENCY_US
 -#define WIIMOTE_QOS_LATENCY_US 1250 /* 2 slots */
-+/* Half the gamepad's report interval: polling in every slot would leave no
-+ * room for the console link. */
-+#define WIIMOTE_QOS_LATENCY_US 2500 /* 4 slots */
++/* A little shorter than the gamepad's report interval: every poll that finds
++ * nothing takes radio time from the console link. */
++#define WIIMOTE_QOS_LATENCY_US 3750 /* 6 slots */
  #endif
  #define WM_QOS_BEST_EFFORT 0x01
  #define WM_QOS_GUARANTEED 0x02
-@@ -695,6 +698,21 @@ static void note_outputs(uint8_t leds, bool rumble)
+@@ -695,6 +698,23 @@ static void note_outputs(uint8_t leds, bool rumble)
      }
  }
  
@@ -129,9 +129,11 @@ index 585b9a8..d8cc824 100644
 +    if (link == NULL || link->num_packets_sent < WM_MAX_REPORTS_IN_FLIGHT) {
 +        return false;
 +    }
++    /* A button press may go one further. */
++    const bool room_for_button = link->num_packets_sent == WM_MAX_REPORTS_IN_FLIGHT;
 +    wiimote_lock();
 +    const wiimote_proto_t *proto = wiimote_state();
-+    const bool only_input = proto->q_count == 0 && !proto->read.active;
++    const bool only_input = proto->q_count == 0 && !proto->read.active && !(proto->urgent && room_for_button);
 +    wiimote_unlock();
 +    return only_input;
 +}
@@ -139,7 +141,7 @@ index 585b9a8..d8cc824 100644
  static void flush_reports(void)
  {
      uint8_t pkt[32];
-@@ -728,13 +746,17 @@ static void flush_reports(void)
+@@ -728,13 +748,17 @@ static void flush_reports(void)
          bool more_queued;
          wiimote_proto_t *proto;
  
@@ -160,7 +162,7 @@ index 585b9a8..d8cc824 100644
               * keeps the console link from monopolising the radio. */
              if (more_queued) {
                  l2cap_request_can_send_now_event(s_cid_interrupt);
-@@ -754,6 +776,9 @@ static void flush_reports(void)
+@@ -754,6 +778,9 @@ static void flush_reports(void)
              break;
          }
          l2cap_send(s_cid_interrupt, pkt, (uint16_t)n);
@@ -276,7 +278,7 @@ index cb707e0..7d9b9db 100644
      uint8_t last_payload_len;
      bool have_last_payload;
 diff --git a/tests/test_btstack_backend.c b/tests/test_btstack_backend.c
-index 90bbf41..7e26a07 100644
+index 90bbf41..b18fa6c 100644
 --- a/tests/test_btstack_backend.c
 +++ b/tests/test_btstack_backend.c
 @@ -39,6 +39,7 @@ bool wiimote_ready(void) { return true; }
@@ -296,7 +298,7 @@ index 90bbf41..7e26a07 100644
  uint8_t l2cap_request_can_send_now_event(uint16_t cid) { (void)cid; g_can_send_requests++; return 0; }
  static uint8_t g_sent[64][32];
  static uint16_t g_sent_cid[64];
-@@ -525,6 +528,26 @@ static void test_wii_sync_and_hid(void)
+@@ -525,6 +528,31 @@ static void test_wii_sync_and_hid(void)
          CHECK(find_sent(0x32) >= 0);
      }
  
@@ -306,6 +308,11 @@ index 90bbf41..7e26a07 100644
 +    {
 +        const uint8_t status[] = {0xa2, 0x15, 0x00};
 +        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, true);
++        flush_reports();
++        CHECK(g_sent_count == 1); /* a button press goes one further */
++        g_link.num_packets_sent++;
++        g_sent_count = 0;
++        wiimote_proto_set_button(wiimote_state(), WIIMOTE_BUTTON_A, false);
 +        flush_reports();
 +        CHECK(g_sent_count == 0);
 +        l2cap_data(0x42, status, sizeof(status));
