@@ -35,6 +35,10 @@
 /* Without steps the tilt follows the hand this closely: less than a real remote
  * can feel after its own noise, but more than a tremor. */
 #define TILT_PLAY 0.026f /* 1.5 degrees */
+/* Tilting by button is quick, but never a jump that games take for a shake. */
+#define BUTTON_TILT_SPEED 6.3f /* rad/s */
+#define BUTTON_TILT_FULL 0.97f
+#define BUTTON_TILT_NONE 0.03f
 /* Long, so moving the gamepad about does not pass for a tilt. */
 #define GRAVITY_SMOOTHING_S 1.0f
 #define GRAVITY_SMOOTHING_NO_GYRO_S 0.08f
@@ -168,6 +172,12 @@ static void apply_action(controller_mode_t mode, wii_action_t action, float leve
     out->shake |= pressed && action == ACTION_SHAKE;
     out->shake_nunchuk |= pressed && action == ACTION_SHAKE_NUNCHUK;
     out->center_pointer |= pressed && action == ACTION_CENTER_POINTER;
+    out->switch_pointer |= pressed && action == ACTION_SWITCH_POINTER;
+    if (action == ACTION_TILT_LEFT) {
+        out->tilt += level;
+    } else if (action == ACTION_TILT_RIGHT) {
+        out->tilt -= level;
+    }
     if (pressed && action == ACTION_TILT_SIDES) {
         out->held_tilt_axis = TILT_AXIS_SIDES;
     } else if (pressed && action == ACTION_TILT_FRONT) {
@@ -282,6 +292,22 @@ static float hold_step(float held, float angle, float step)
     return fabsf(off) <= step * (0.5f + TILT_MARGIN) ? held_step : roundf(angle / step) * step;
 }
 
+void motion_press_tilt(motion_t *motion, float level, uint8_t max_deg, uint8_t tilt_step_deg, float dt_s)
+{
+    const float degree = (float)M_PI / 180.0f;
+    const float max = (float)max_deg * degree;
+    if (fabsf(level) >= BUTTON_TILT_FULL) {
+        motion->button_step = copysignf(max, level);
+    } else if (fabsf(level) <= BUTTON_TILT_NONE) {
+        motion->button_step = 0.0f;
+    } else {
+        const float step = hold_step(motion->button_step, level * max, (float)tilt_step_deg * degree);
+        motion->button_step = clampf(step, -max, max);
+    }
+    const float reach = BUTTON_TILT_SPEED * dt_s;
+    motion->button_roll += clampf(motion->button_step - motion->button_roll, -reach, reach);
+}
+
 static void update_steps(motion_t *motion, uint8_t step_deg)
 {
     const pad_vector_t g = motion->gravity;
@@ -341,8 +367,11 @@ pad_vector_t motion_tilt(const motion_t *motion, controller_mode_t mode, tilt_ax
     if (mode != CONTROLLER_MODE_REMOTE) {
         return motion->gravity;
     }
-    const float roll = axis == TILT_AXIS_FRONT ? 0.0f : motion->roll_step;
-    const float pitch = axis == TILT_AXIS_SIDES ? 0.0f : motion->pitch_step;
+    const bool rolls = axis == TILT_AXIS_ALL || axis == TILT_AXIS_SIDES;
+    const bool pitches = axis == TILT_AXIS_ALL || axis == TILT_AXIS_FRONT;
+    const float quarter = (float)M_PI / 2.0f;
+    const float roll = clampf((rolls ? motion->roll_step : 0.0f) + motion->button_roll, -quarter, quarter);
+    const float pitch = pitches ? motion->pitch_step : 0.0f;
     const float upright = cosf(roll);
     return (pad_vector_t){sinf(roll), upright * cosf(pitch), upright * sinf(pitch)};
 }
@@ -374,7 +403,8 @@ bool motion_update(motion_t *motion, const uni_gamepad_t *gp, uint8_t tilt_step_
     const pad_vector_t accel = accel_in_g(gp);
     const float size = length(accel);
     if (size == 0.0f) {
-        *motion = (motion_t){.bias = motion->bias};
+        *motion = (motion_t){.bias = motion->bias, .button_step = motion->button_step,
+                             .button_roll = motion->button_roll};
         return false;
     }
     if (!motion->settled) {
@@ -509,25 +539,40 @@ static void update_roll(pointer_t *pointer, wii_accel_t tilt, float dt_s)
     pointer->roll += delta * clampf(dt_s / ROLL_SMOOTHING_S, 0.0f, 1.0f);
 }
 
-void pointer_update(pointer_t *pointer, controller_mode_t mode, const uni_gamepad_t *gp,
-                    const motion_t *motion, float dt_s)
+pointer_source_t pointer_source_switched(pointer_source_t source)
+{
+    return source == POINTER_SOURCE_STICK ? POINTER_SOURCE_BOTH : POINTER_SOURCE_STICK;
+}
+
+static void stop_aim(pointer_t *pointer)
+{
+    pointer->pending_pitch = 0.0f;
+    pointer->pending_yaw = 0.0f;
+    pointer->pitch_trend = 0.0f;
+    pointer->yaw_trend = 0.0f;
+}
+
+static void push_pointer(pointer_t *pointer, const uni_gamepad_t *gp, float dt_s)
 {
     float x, y;
     stick(gp->axis_rx, gp->axis_ry, &x, &y);
     /* Squared response: precise near the center, fast at the edge. */
     pointer->x += x * fabsf(x) * POINTER_STICK_SPEED * dt_s;
     pointer->y += y * fabsf(y) * POINTER_STICK_SPEED * dt_s;
+}
 
-    if (mode == CONTROLLER_MODE_NUNCHUK) {
-        if (motion_is_shaking(motion)) {
-            /* Shaking is not aiming: the pointer stays where it was. */
-            pointer->pending_pitch = 0.0f;
-            pointer->pending_yaw = 0.0f;
-            pointer->pitch_trend = 0.0f;
-            pointer->yaw_trend = 0.0f;
-        } else {
-            update_aim(pointer, motion, dt_s);
-        }
+void pointer_update(pointer_t *pointer, controller_mode_t mode, pointer_source_t source, const uni_gamepad_t *gp,
+                    const motion_t *motion, float dt_s)
+{
+    const bool points = mode == CONTROLLER_MODE_NUNCHUK;
+    if (!points || source != POINTER_SOURCE_GYRO) {
+        push_pointer(pointer, gp, dt_s);
+    }
+    /* Shaking is not aiming: the pointer stays where it was. */
+    if (points && source != POINTER_SOURCE_STICK && !motion_is_shaking(motion)) {
+        update_aim(pointer, motion, dt_s);
+    } else {
+        stop_aim(pointer);
     }
     pointer->x = clampf(pointer->x, -POINTER_LIMIT, POINTER_LIMIT);
     pointer->y = clampf(pointer->y, -POINTER_LIMIT, POINTER_LIMIT);

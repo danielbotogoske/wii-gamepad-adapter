@@ -10,6 +10,8 @@ void profile_reset(profile_t *profile)
         .mode = PROFILE_DEFAULT_MODE,
         .tilt_step_deg = TILT_STEP_DEFAULT,
         .tilt_axis = TILT_AXIS_ALL,
+        .pointer_source = POINTER_SOURCE_BOTH,
+        .button_tilt_deg = BUTTON_TILT_DEFAULT,
     };
     button_map_reset_all(&profile->buttons);
 }
@@ -27,6 +29,12 @@ void profile_repair(profile_t *profile)
     }
     if (profile->tilt_axis >= TILT_AXIS_COUNT) {
         profile->tilt_axis = TILT_AXIS_ALL;
+    }
+    if (profile->pointer_source >= POINTER_SOURCE_COUNT) {
+        profile->pointer_source = POINTER_SOURCE_BOTH;
+    }
+    if (profile->button_tilt_deg == 0 || profile->button_tilt_deg > BUTTON_TILT_MAX) {
+        profile->button_tilt_deg = BUTTON_TILT_DEFAULT;
     }
     button_map_repair(&profile->buttons);
 }

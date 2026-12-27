@@ -140,8 +140,22 @@ The panel also sets which way the sideways remote tilts: all axes, left and
 right only, or forwards and backwards only. A button can do the same while it
 is held.
 
-Mode, buttons and tilt belong to a profile, and there is room for 8 of them.
-Changes go to the active profile. Light bar colours are shared by all profiles.
+Buttons can tilt the sideways remote too. Give L2 and R2 "Inclinar para a
+esquerda" and "Inclinar para a direita": the further they are pressed, the
+further it tilts, in the same steps, up to the angle set in the panel. The
+gamepad's own tilt adds to it unless the axes are set to "Nenhum, só botões".
+
+In Nunchuk mode the pointer follows the gyroscope and the right stick, or only
+one of them. A button can switch between them while playing.
+
+The panel also sets how often to report to the Wii, how many reports may wait
+for the radio, and how often a DualShock 4 reports. These are targets: compare
+them with the measured rates, and with the count of pauses longer than a frame.
+
+Mode, buttons, pointer and tilt belong to a profile, and there is room for 8.
+Changes go to the active profile. Light bar colours and
+report rates are shared by all profiles. Firmware from before these settings
+cannot read profiles saved by this one, and starts over with the default.
 
 ## Buttons on the adapter
 

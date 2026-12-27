@@ -24,9 +24,9 @@ void adapter_status_pack(const adapter_status_t *status, uint8_t out[ADAPTER_STA
     out[0] = ADAPTER_STATUS_VERSION;
     out[1] = status->mode;
     out[2] = (uint8_t)((status->gamepad_connected ? 0x01 : 0) | (status->wii_connected ? 0x02 : 0) |
-                       (status->syncing ? 0x04 : 0));
+                       (status->syncing ? 0x04 : 0) | (status->pointer_source & 0x03) << 3);
     out[3] = status->battery_percent;
-    out[4] = status->player_leds;
+    out[4] = (uint8_t)((status->player_leds & 0x0f) | (status->wii_pauses & 0x0f) << 4);
     out[5] = status->wii_disconnect_reason;
     put_le16(out + 6, (uint16_t)status->uptime_s);
     put_le16(out + 8, (uint16_t)(status->uptime_s >> 16));
@@ -49,6 +49,7 @@ bool adapter_status_differs(const adapter_status_t *a, const adapter_status_t *b
     x.free_heap_kb = y.free_heap_kb = 0;
     x.gamepad_rate_hz = y.gamepad_rate_hz = 0;
     x.wii_rate_hz = y.wii_rate_hz = 0;
+    x.wii_pauses = y.wii_pauses = 0;
     x.button_delay_us = y.button_delay_us = 0;
     x.button_delay_max_us = y.button_delay_max_us = 0;
     adapter_status_pack(&x, packed_x);

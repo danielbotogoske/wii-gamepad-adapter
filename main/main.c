@@ -36,6 +36,7 @@
 #include <btstack_port_esp32.h>
 #include <btstack_run_loop.h>
 #include <btstack_stdio_esp32.h>
+#include <parser/uni_hid_parser_ds4.h>
 #include <uni.h>
 
 #include "driver/gpio.h"
@@ -137,6 +138,7 @@ static int64_t s_next_pulse_ms;
 static pointer_t s_pointer;
 static profile_t s_profile; /* The active one, with the latest changes. */
 static profile_list_t s_profiles;
+static radio_timing_t s_radio_timing;
 /* Light bar per mode: blue, green, orange. */
 static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
     [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
@@ -156,6 +158,7 @@ static struct {
     uint32_t gamepad_reports;
     uint16_t gamepad_rate_hz;
     uint16_t wii_rate_hz;
+    uint8_t wii_pauses;
     uint32_t button_delay_us;
     uint32_t button_delay_max_us;
 } s_timing = {.button_delay_us = ADAPTER_DELAY_UNKNOWN, .button_delay_max_us = ADAPTER_DELAY_UNKNOWN};
@@ -398,9 +401,32 @@ static const wiimote_callbacks_t s_wm_callbacks = {
 
 /* ------------------------------------------------------------- inputs -- */
 
+static void save_profile_soon(void)
+{
+    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
+}
+
+static void set_pointer_source(pointer_source_t source)
+{
+    s_profile.pointer_source = (uint8_t)source;
+    save_profile_soon();
+}
+
+static void switch_pointer_source(void)
+{
+    set_pointer_source(pointer_source_switched((pointer_source_t)s_profile.pointer_source));
+    if (s_pad != NULL && s_pad->report_parser.play_dual_rumble != NULL) {
+        s_pad->report_parser.play_dual_rumble(s_pad, 0, MODE_PULSE_ON_MS, 0x80, 0xff);
+    }
+}
+
 static void send_buttons(const uni_gamepad_t *gp)
 {
+    const bool was_switching = s_input.switch_pointer;
     map_inputs(&s_profile.buttons, s_mode, gp, &s_input);
+    if (s_input.switch_pointer && !was_switching) {
+        switch_pointer_source();
+    }
     for (int i = 0; i < WIIMOTE_BUTTON_COUNT; i++) {
         wiimote_set_button((wiimote_button_t)i, s_input.buttons[i]);
     }
@@ -457,20 +483,22 @@ static void update_motion(const uni_gamepad_t *gp)
         dt_s = 0.1f;
     }
     wii_accel_t accel = {0.0f, 0.0f, 1.0f};
-    if (motion_update(&s_motion, gp, s_profile.tilt_step_deg, dt_s)) {
+    motion_press_tilt(&s_motion, s_input.tilt, s_profile.button_tilt_deg, s_profile.tilt_step_deg, dt_s);
+    const bool pressed_tilt = s_mode == CONTROLLER_MODE_REMOTE && s_motion.button_roll != 0.0f;
+    if (motion_update(&s_motion, gp, s_profile.tilt_step_deg, dt_s) || pressed_tilt) {
         const tilt_axis_t axis = s_input.held_tilt_axis != TILT_AXIS_ALL ? s_input.held_tilt_axis
                                                                                  : (tilt_axis_t)s_profile.tilt_axis;
         const pad_vector_t tilt = motion_tilt(&s_motion, s_mode, axis);
         /* A shake becomes one clean, full gesture, added in send_accel(). With
          * a single axis, no other movement may leak into the tilt either. */
-        const bool only_tilt = motion_is_shaking(&s_motion) ||
+        const bool only_tilt = motion_is_shaking(&s_motion) || pressed_tilt ||
                                (s_mode == CONTROLLER_MODE_REMOTE && axis != TILT_AXIS_ALL);
         accel = map_accel(s_mode, only_tilt ? tilt : motion_accel(&s_motion, s_mode, gp, tilt));
     }
     if (s_input.center_pointer) {
         pointer_reset(&s_pointer);
     } else {
-        pointer_update(&s_pointer, s_mode, gp, &s_motion, dt_s);
+        pointer_update(&s_pointer, s_mode, (pointer_source_t)s_profile.pointer_source, gp, &s_motion, dt_s);
     }
     send_accel(accel);
     send_pointer();
@@ -489,11 +517,6 @@ static void save_profile(void)
 {
     s_save_settings_at_ms = -1;
     settings_save_profile(s_profiles.active, &s_profile);
-}
-
-static void save_profile_soon(void)
-{
-    s_save_settings_at_ms = now_ms() + SAVE_SETTINGS_DELAY_MS;
 }
 
 static void switch_mode(controller_mode_t mode)
@@ -577,6 +600,7 @@ static void measure_timing(int64_t now)
     wiimote_take_stats(&wii);
     s_timing.gamepad_rate_hz = (uint16_t)(s_timing.gamepad_reports * 1000 / elapsed);
     s_timing.wii_rate_hz = (uint16_t)(wii.reports * 1000 / elapsed);
+    s_timing.wii_pauses = (uint8_t)(s_timing.wii_pauses + wii.pauses);
     /* Without a button press, keep showing the last measurement. */
     if (wii.button_changes > 0) {
         s_timing.button_delay_us = wii.button_delay_us / wii.button_changes;
@@ -594,6 +618,7 @@ static void panel_get_status(adapter_status_t *out)
         .wii_connected = s_wii_connected,
         .syncing = s_syncing,
         .battery_percent = battery_percent(),
+        .pointer_source = s_profile.pointer_source,
         .player_leds = s_wii_leds,
         .wii_disconnect_reason = wiimote_last_disconnect_reason(),
         .uptime_s = (uint32_t)(now_ms() / 1000),
@@ -602,6 +627,7 @@ static void panel_get_status(adapter_status_t *out)
         .free_heap_kb = (uint16_t)(esp_get_free_heap_size() / 1024),
         .gamepad_rate_hz = s_timing.gamepad_rate_hz,
         .wii_rate_hz = s_timing.wii_rate_hz,
+        .wii_pauses = s_timing.wii_pauses,
         .button_delay_us = s_timing.button_delay_us,
         .button_delay_max_us = s_timing.button_delay_max_us,
     };
@@ -652,6 +678,48 @@ static bool panel_set_tilt_axis(uint8_t axis)
     }
     s_profile.tilt_axis = axis;
     save_profile_soon();
+    return true;
+}
+
+static bool panel_set_pointer_source(uint8_t source)
+{
+    if (source >= POINTER_SOURCE_COUNT) {
+        return false;
+    }
+    set_pointer_source((pointer_source_t)source);
+    return true;
+}
+
+static bool panel_set_button_tilt(uint8_t degrees)
+{
+    if (degrees == 0 || degrees > BUTTON_TILT_MAX) {
+        return false;
+    }
+    s_profile.button_tilt_deg = degrees;
+    save_profile_soon();
+    return true;
+}
+
+static void apply_radio_timing(void)
+{
+    wiimote_set_report_timing(s_radio_timing.wii_period_ms, s_radio_timing.wii_queue);
+    uni_hid_parser_ds4_set_report_interval(s_radio_timing.gamepad_period_ms);
+    pad_set_leds(s_wii_leds); /* The DualShock 4 learns its interval with its light. */
+}
+
+static radio_timing_t panel_get_radio_timing(void)
+{
+    return s_radio_timing;
+}
+
+static bool panel_set_radio_timing(radio_timing_t timing)
+{
+    if (!radio_timing_is_valid(timing)) {
+        return false;
+    }
+    s_radio_timing = timing;
+    settings_save_radio_timing(timing);
+    apply_radio_timing();
     return true;
 }
 
@@ -745,6 +813,10 @@ static const status_service_callbacks_t s_panel_callbacks = {
     .delete_profile = panel_delete_profile,
     .get_colors = panel_get_colors,
     .set_color = panel_set_color,
+    .set_pointer_source = panel_set_pointer_source,
+    .set_button_tilt = panel_set_button_tilt,
+    .get_radio_timing = panel_get_radio_timing,
+    .set_radio_timing = panel_set_radio_timing,
 };
 
 /* ----------------------------------------------- Bluepad32 callbacks -- */
@@ -1054,6 +1126,8 @@ int app_main(void)
         .external_stack = true,
     };
     ESP_ERROR_CHECK(wiimote_init(&wm_cfg));
+    s_radio_timing = settings_load_radio_timing();
+    apply_radio_timing();
 
     /* 3. Bluepad32 (powers the controller on). */
     uni_platform_set_custom(&s_platform);

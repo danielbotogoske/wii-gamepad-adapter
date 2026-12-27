@@ -23,6 +23,19 @@ void settings_save_active_slot(uint8_t slot);
 void settings_load_colors(light_color_t colors[CONTROLLER_MODE_COUNT]);
 void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT]);
 
+/** How often things are sent. Stored in NVS as it is: single bytes only. */
+typedef struct {
+    uint8_t wii_period_ms;
+    uint8_t wii_queue;         /**< Reports that may wait for the radio. */
+    uint8_t gamepad_period_ms; /**< DualShock 4 only. */
+} radio_timing_t;
+
+#define RADIO_TIMING_DEFAULT ((radio_timing_t){.wii_period_ms = 5, .wii_queue = 2, .gamepad_period_ms = 5})
+
+bool radio_timing_is_valid(radio_timing_t timing);
+radio_timing_t settings_load_radio_timing(void);
+void settings_save_radio_timing(radio_timing_t timing);
+
 /** 1 yes, 0 no, -1 not stored yet. */
 int8_t settings_load_gamepad_known(void);
 void settings_save_gamepad_known(bool known);

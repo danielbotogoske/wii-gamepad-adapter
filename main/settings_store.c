@@ -11,6 +11,9 @@
 #define KEY_ACTIVE_PROFILE "active"
 #define KEY_COLORS "colors"
 #define KEY_GAMEPAD_KNOWN "pad_known"
+#define KEY_RADIO_TIMING "radio"
+/* Profiles of older firmware end after the buttons. */
+#define OLDEST_PROFILE_SIZE offsetof(profile_t, pointer_source)
 /* Written before there were profiles. */
 #define KEY_OLD_MODE "mode"
 #define KEY_OLD_BUTTON_MAP "buttons"
@@ -29,15 +32,20 @@ static nvs_key_t profile_key(uint8_t slot)
     return key;
 }
 
-static bool load_blob(const char *key, void *out, size_t size)
+/* Fills what an older, shorter blob does not have with zeros. */
+static bool load_blob(const char *key, void *out, size_t oldest_size, size_t size)
 {
     nvs_handle_t nvs;
-    size_t stored_size = size;
+    size_t stored_size = 0;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
         return false;
     }
     const esp_err_t err = nvs_get_blob(nvs, key, NULL, &stored_size);
-    const bool loaded = err == ESP_OK && stored_size == size && nvs_get_blob(nvs, key, out, &stored_size) == ESP_OK;
+    bool loaded = err == ESP_OK && stored_size >= oldest_size && stored_size <= size;
+    if (loaded) {
+        memset(out, 0, size);
+        loaded = nvs_get_blob(nvs, key, out, &stored_size) == ESP_OK;
+    }
     nvs_close(nvs);
     return loaded;
 }
@@ -92,7 +100,7 @@ static void load_old_settings(profile_t *out)
     profile_reset(out);
     out->mode = load_byte(KEY_OLD_MODE, out->mode);
     out->tilt_step_deg = load_byte(KEY_OLD_TILT_STEP, out->tilt_step_deg);
-    if (load_blob(KEY_OLD_BUTTON_MAP, &buttons, sizeof(buttons))) {
+    if (load_blob(KEY_OLD_BUTTON_MAP, &buttons, sizeof(buttons), sizeof(buttons))) {
         out->buttons = buttons;
     }
     profile_repair(out);
@@ -101,7 +109,7 @@ static void load_old_settings(profile_t *out)
 bool settings_load_profile(uint8_t slot, profile_t *out)
 {
     profile_t stored;
-    if (!load_blob(profile_key(slot).text, &stored, sizeof(stored))) {
+    if (!load_blob(profile_key(slot).text, &stored, OLDEST_PROFILE_SIZE, sizeof(stored))) {
         return false;
     }
     profile_repair(&stored);
@@ -151,7 +159,7 @@ void settings_save_active_slot(uint8_t slot)
 void settings_load_colors(light_color_t colors[CONTROLLER_MODE_COUNT])
 {
     light_color_t stored[CONTROLLER_MODE_COUNT];
-    if (load_blob(KEY_COLORS, stored, sizeof(stored))) {
+    if (load_blob(KEY_COLORS, stored, sizeof(stored), sizeof(stored))) {
         memcpy(colors, stored, sizeof(stored));
     }
 }
@@ -159,6 +167,26 @@ void settings_load_colors(light_color_t colors[CONTROLLER_MODE_COUNT])
 void settings_save_colors(const light_color_t colors[CONTROLLER_MODE_COUNT])
 {
     save_blob(KEY_COLORS, colors, sizeof(light_color_t) * CONTROLLER_MODE_COUNT);
+}
+
+bool radio_timing_is_valid(radio_timing_t timing)
+{
+    /* Slower than 10 ms and frames of the game would pass without a report. */
+    return timing.wii_period_ms >= 5 && timing.wii_period_ms <= 10 && timing.wii_queue >= 1 &&
+           timing.wii_queue <= 8 && timing.gamepad_period_ms >= 1 && timing.gamepad_period_ms <= 20;
+}
+
+radio_timing_t settings_load_radio_timing(void)
+{
+    radio_timing_t stored;
+    const bool usable = load_blob(KEY_RADIO_TIMING, &stored, sizeof(stored), sizeof(stored)) &&
+                        radio_timing_is_valid(stored);
+    return usable ? stored : RADIO_TIMING_DEFAULT;
+}
+
+void settings_save_radio_timing(radio_timing_t timing)
+{
+    save_blob(KEY_RADIO_TIMING, &timing, sizeof(timing));
 }
 
 int8_t settings_load_gamepad_known(void)
