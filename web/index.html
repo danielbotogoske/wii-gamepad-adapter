@@ -197,6 +197,13 @@
       </div>
       <p class="note">Valem para todos os perfis. A luz fica mais fraca enquanto o Wii está desconectado.<span id="brightness-note"> Brilho em 0% apaga a luz.</span></p>
     </section>
+    <section id="voice" hidden>
+      <h2>Voz no controle</h2>
+      <div class="rows">
+        <label>Volume<span class="slider"><input type="range" id="voice-volume" min="0" max="100" step="5"><output id="voice-volume-value"></output></span></label>
+      </div>
+      <p class="note">O DualShock 4 diz em inglês o modo escolhido e quando o Wii conecta ou desconecta. Ao mudar o volume, ele diz o modo atual. Em 0%, fica mudo. Vale para todos os perfis.</p>
+    </section>
     </div>
     <div role="tabpanel" id="page-diagnostics" aria-labelledby="tab-diagnostics" tabindex="-1">
     <section id="timing">
@@ -270,6 +277,7 @@ const COMMAND_SET_RADIO_TIMING = 12;
 const COMMAND_SET_BUTTON_TILT = 13;
 const COMMAND_SET_STICK_DEADZONES = 14;
 const COMMAND_SET_BRIGHTNESS = 15;
+const COMMAND_SET_VOICE_VOLUME = 16;
 const TILT_STEP_MAX = 45; // Degrees; 0 moves smoothly.
 const OLD_TILT_STEP_MAX = 30;
 const BATTERY_UNKNOWN = 0xff;
@@ -441,6 +449,7 @@ let profiles = null; // { active, names } with '' for a free slot, or null on ol
 let colors = null; // likewise: [mode] -> '#rrggbb'
 
 let sticks = null; // likewise: { deadzones: [left, right], brightness }
+let voiceVolume = null; // likewise: percent
 
 const colorInputs = MODES.map(({ name }, mode) => {
   const label = document.createElement('label');
@@ -497,6 +506,12 @@ function parseSticks(view) {
   return { deadzones: [view.getUint8(offset), view.getUint8(offset + 1)], brightness: view.getUint8(offset + 2) };
 }
 
+function parseVoiceVolume(view) {
+  if (!sticks) return null;
+  const offset = PROFILES_OFFSET + 2 + profiles.names.length * PROFILE_NAME_SIZE + MODES.length * 3 + 8;
+  return view.byteLength > offset ? view.getUint8(offset) : null;
+}
+
 const deadzoneInputs = ['left-deadzone', 'right-deadzone'].map($);
 
 function renderDeadzones() {
@@ -539,6 +554,21 @@ function changeBrightness() {
     sticks.brightness = brightness;
     say(brightness ? `Brilho da luz: ${brightness}%.` : 'Luz apagada.');
   }, renderBrightness);
+}
+
+function renderVoiceVolume() {
+  $('voice').hidden = voiceVolume === null;
+  if (voiceVolume === null) return;
+  $('voice-volume').value = voiceVolume;
+  $('voice-volume-value').textContent = `${voiceVolume}%`;
+}
+
+function changeVoiceVolume() {
+  const volume = Number($('voice-volume').value);
+  return applyChange([COMMAND_SET_VOICE_VOLUME, volume], () => {
+    voiceVolume = volume;
+    say(volume ? `Volume da voz: ${volume}%.` : 'Voz desligada.');
+  }, renderVoiceVolume);
 }
 
 function renderPointer() {
@@ -642,6 +672,7 @@ function readSettings(view) {
   colors = parseColors(view);
   extras = parseExtras(view);
   sticks = parseSticks(view);
+  voiceVolume = parseVoiceVolume(view);
   buttonSelects.forEach((select) => delete select.dataset.mode); // The firmware may have changed.
   renderTiltStep();
   renderTiltAxis();
@@ -650,6 +681,7 @@ function readSettings(view) {
   renderExtras();
   renderDeadzones();
   renderBrightness();
+  renderVoiceVolume();
   renderModeSettings(view.getUint8(1));
 }
 
@@ -1180,6 +1212,8 @@ $('button-tilt').addEventListener('change', changeButtonTilt);
 deadzoneInputs.forEach((input) => input.addEventListener('change', changeDeadzones));
 $('brightness').addEventListener('input', () => { $('brightness-value').textContent = `${$('brightness').value}%`; });
 $('brightness').addEventListener('change', changeBrightness);
+$('voice-volume').addEventListener('input', () => { $('voice-volume-value').textContent = `${$('voice-volume').value}%`; });
+$('voice-volume').addEventListener('change', changeVoiceVolume);
 $('create-profile').addEventListener('click', createProfile);
 $('delete-profile').addEventListener('click', deleteProfile);
 $('reset-buttons').addEventListener('click', resetButtons);

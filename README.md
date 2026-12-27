@@ -151,7 +151,8 @@ one of them. A button can switch between them while playing.
 
 Each stick has its own deadzone, stored in the profile: 8 percent unless the
 panel says otherwise. The panel shows how far the released sticks really are
-from the center. The light bar has a brightness for all modes.
+from the center. The light bar has a brightness for all modes, and the
+DualShock 4 voice a volume.
 
 The panel also sets how often to report to the Wii, how many reports may wait
 for the radio, and how often a DualShock 4 reports. These are targets: compare
