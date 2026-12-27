@@ -27,10 +27,10 @@ index a2c1262..a939999 100644
          d = uni_hid_device_create(event_addr);
          if (d == NULL) {
 diff --git a/src/components/bluepad32/bt/uni_bt_sdp.c b/src/components/bluepad32/bt/uni_bt_sdp.c
-index aba5941..9720cd8 100644
+index aba5941..ad15811 100644
 --- a/src/components/bluepad32/bt/uni_bt_sdp.c
 +++ b/src/components/bluepad32/bt/uni_bt_sdp.c
-@@ -91,6 +91,16 @@ static btstack_timer_source_t sdp_query_timer;
+@@ -91,6 +91,22 @@ static btstack_timer_source_t sdp_query_timer;
  
  static void sdp_query_timeout(btstack_timer_source_t* ts);
  
@@ -40,14 +40,20 @@ index aba5941..9720cd8 100644
 +
 +static void sdp_busy_retry(btstack_timer_source_t* ts) {
 +    uni_hid_device_t* d = btstack_run_loop_get_timer_context(ts);
-+    if (d == sdp_device)
++    if (d != sdp_device)
++        return;
++    if (sdp_client_ready()) {
 +        uni_bt_sdp_query_start_vid_pid(d);
++        return;
++    }
++    btstack_run_loop_set_timer(ts, SDP_BUSY_RETRY_MS);
++    btstack_run_loop_add_timer(ts);
 +}
 +
  // SDP Server
  static uint8_t device_id_sdp_service_buffer[100];
  
-@@ -406,6 +416,7 @@ void uni_bt_sdp_query_abort(uni_hid_device_t* d) {
+@@ -406,6 +422,7 @@ void uni_bt_sdp_query_abort(uni_hid_device_t* d) {
      // sdp_device == d prevents d2's teardown from cancelling d1's active SDP query.
      if (d != NULL && sdp_device == d) {
          btstack_run_loop_remove_timer(&sdp_query_timer);
@@ -55,7 +61,7 @@ index aba5941..9720cd8 100644
          sdp_device = NULL;
      }
  }
-@@ -414,6 +425,14 @@ void uni_bt_sdp_query_start_vid_pid(uni_hid_device_t* d) {
+@@ -414,6 +431,14 @@ void uni_bt_sdp_query_start_vid_pid(uni_hid_device_t* d) {
      logi("Starting SDP VID/PID query for %s\n", bd_addr_to_str(d->conn.btaddr));
  
      uni_bt_conn_set_state(&d->conn, UNI_BT_CONN_STATE_SDP_VENDOR_REQUESTED);

@@ -139,6 +139,7 @@ static pointer_t s_pointer;
 static profile_t s_profile; /* The active one, with the latest changes. */
 static profile_list_t s_profiles;
 static radio_timing_t s_radio_timing;
+static failing_gamepads_t s_failing_gamepads;
 /* Light bar per mode: blue, green, orange. */
 static light_color_t s_colors[CONTROLLER_MODE_COUNT] = {
     [CONTROLLER_MODE_REMOTE] = {0x00, 0x40, 0xff},
@@ -865,6 +866,9 @@ static uni_error_t adapter_on_device_discovered(bd_addr_t addr, const char *name
         return UNI_ERROR_IGNORE_DEVICE;
     }
     if (uni_hid_device_get_instance_for_address(addr) == NULL) {
+        if (!failing_gamepads_may_try(&s_failing_gamepads, addr, now_ms())) {
+            return UNI_ERROR_IGNORE_DEVICE;
+        }
         /* Found by inquiry, so it is in pairing mode and may have dropped its
          * link key. Pair again instead of trying ours first. */
         gap_drop_link_key_for_bd_addr(addr);
@@ -920,6 +924,7 @@ static uni_error_t adapter_on_device_ready(uni_hid_device_t *d)
         return UNI_ERROR_IGNORE_DEVICE;
     }
     s_pad = d;
+    failing_gamepads_forget(&s_failing_gamepads, d->conn.btaddr);
     s_battery_sent = 0;
     ESP_LOGI(TAG, "Gamepad took %lld ms to connect", (long long)(now_ms() - s_waiting_since_ms));
     int8_t known = gamepad_is_classic(d);

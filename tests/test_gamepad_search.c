@@ -62,8 +62,32 @@ static void test_nothing_runs_with_a_gamepad(void)
     CHECK(gamepad_search_update(&search, &k_known, 50000 + SEARCH_FIRST_LISTEN_MS));
 }
 
+static void test_failing_gamepad_is_left_alone(void)
+{
+    const uint8_t stranger[6] = {1, 2, 3, 4, 5, 6};
+    const uint8_t mine[6] = {1, 2, 3, 4, 5, 7};
+    failing_gamepads_t list = {0};
+    CHECK(failing_gamepads_may_try(&list, stranger, 1000));
+    CHECK(failing_gamepads_may_try(&list, stranger, 21000));
+    CHECK(!failing_gamepads_may_try(&list, stranger, 41000));
+    CHECK(failing_gamepads_may_try(&list, mine, 41000));
+    CHECK(failing_gamepads_may_try(&list, stranger, 21000 + FAILING_IGNORE_MS));
+
+    /* One that connects starts afresh. */
+    CHECK(failing_gamepads_may_try(&list, mine, 42000));
+    failing_gamepads_forget(&list, mine);
+    CHECK(failing_gamepads_may_try(&list, mine, 43000));
+
+    /* More strangers than entries: the oldest one makes room. */
+    for (uint8_t i = 0; i < 10; i++) {
+        const uint8_t other[6] = {9, i};
+        CHECK(failing_gamepads_may_try(&list, other, 50000 + i));
+    }
+}
+
 int main(void)
 {
+    test_failing_gamepad_is_left_alone();
     test_new_gamepad_is_searched_at_once();
     test_known_gamepad_is_listened_for_first();
     test_inquiry_pauses_while_connecting();
