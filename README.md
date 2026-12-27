@@ -165,8 +165,8 @@ for the radio, and how often a DualShock 4 reports. These are targets: compare
 them with the measured rates, and with the count of pauses longer than a frame.
 
 Mode, buttons, pointer and tilt belong to a profile, and there is room for 8.
-Changes go to the active profile. Light bar colours and
-report rates are shared by all profiles. Firmware from before these settings
+Changes go to the active profile. Light bar colours and brightness, the voice
+volume and report rates are shared by all profiles. Firmware from before these settings
 cannot read profiles saved by this one, and starts over with the default.
 
 **Exportar** saves the active profile to a file, and **Importar** creates a
@@ -211,6 +211,8 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 - The Wii link runs in sniff mode with a 5 ms interval, a fixed place on the
   radio, as the Wii sets up with a real remote. If the Wii does not ask for it,
   the adapter does. While it holds, at most 4 reports wait in the radio's queue.
+  Keep the Wii's own parameters (one attempt, no timeout): with four attempts,
+  the pointer and the tilt were uneven again.
 - Speech goes to the DualShock 4 in HID report 0x12: four SBC frames (mono,
   32 kHz, bitpool 12) every 16 ms, only while a clip plays. The clips in
   `main/voices/` are stored encoded, about 8 KB per second. If the radio falls
@@ -251,9 +253,12 @@ What this fork adds:
 
 - Sideways Wii Remote and Nunchuk modes, next to the Classic Controller
 - Tilt, shake and pointer from the gamepad's motion sensors
-- A phone panel with button maps, tilt settings, game profiles and light bar
-  colours
-- Fixes for gamepad connections, and 200 reports a second instead of 100
+- A phone panel with button maps, tilt settings, stick deadzones, game profiles
+  and light bar colours
+- The mode and the Wii connection spoken by a DualShock 4
+- The fixed 5 ms radio slot a real Wii Remote has, for a smooth pointer, and a
+  target of 200 reports a second instead of 100
+- Fixes for gamepad connections, and a log of drops that survives a restart
 
 Most of these changes were written with [Claude Code](https://claude.com/claude-code).
 
