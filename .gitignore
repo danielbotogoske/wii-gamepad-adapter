@@ -7,3 +7,4 @@ dependencies.lock
 tests/test_input_map
 tests/test_gamepad_search
 tests/test_log_ring
+tests/test_announcer

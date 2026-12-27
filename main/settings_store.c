@@ -11,6 +11,7 @@
 #define KEY_ACTIVE_PROFILE "active"
 #define KEY_COLORS "colors"
 #define KEY_BRIGHTNESS "brightness"
+#define KEY_VOICE_VOLUME "voice"
 #define KEY_GAMEPAD_KNOWN "pad_known"
 #define KEY_LOG "log"
 /* "radio" held a queue limit by default, which held the reports back. */
@@ -181,6 +182,16 @@ uint8_t settings_load_brightness(void)
 void settings_save_brightness(uint8_t percent)
 {
     save_byte(KEY_BRIGHTNESS, percent);
+}
+
+uint8_t settings_load_voice_volume(uint8_t missing)
+{
+    return load_byte(KEY_VOICE_VOLUME, missing);
+}
+
+void settings_save_voice_volume(uint8_t percent)
+{
+    save_byte(KEY_VOICE_VOLUME, percent);
 }
 
 bool radio_timing_is_valid(radio_timing_t timing)

@@ -45,7 +45,7 @@ static int64_t s_sent_ms;
 #define COLORS_SIZE (CONTROLLER_MODE_COUNT * sizeof(light_color_t))
 #define SETTINGS_SIZE \
     (1 + sizeof(button_map_t) + 2 + 2 + sizeof(((profile_list_t *)0)->names) + COLORS_SIZE + 1 + \
-     sizeof(radio_timing_t) + 1 + sizeof(stick_percent_t) + 1)
+     sizeof(radio_timing_t) + 1 + sizeof(stick_percent_t) + 2)
 
 static void pack_settings(uint8_t out[SETTINGS_SIZE])
 {
@@ -69,7 +69,8 @@ static void pack_settings(uint8_t out[SETTINGS_SIZE])
     *out++ = profile->button_tilt_deg;
     *out++ = profile->stick_deadzones.left;
     *out++ = profile->stick_deadzones.right;
-    *out = s_callbacks.get_brightness();
+    *out++ = s_callbacks.get_brightness();
+    *out = s_callbacks.get_voice_volume();
 }
 
 static uint16_t on_read(hci_con_handle_t connection, uint16_t handle, uint16_t offset, uint8_t *buffer, uint16_t size)
@@ -148,6 +149,8 @@ static bool command_is_done(const uint8_t *data, uint16_t size)
         return count == 2 && s_callbacks.set_stick_deadzones((stick_percent_t){args[0], args[1]});
     case STATUS_COMMAND_SET_BRIGHTNESS:
         return count == 1 && s_callbacks.set_brightness(args[0]);
+    case STATUS_COMMAND_SET_VOICE_VOLUME:
+        return count == 1 && s_callbacks.set_voice_volume(args[0]);
     default:
         return false;
     }

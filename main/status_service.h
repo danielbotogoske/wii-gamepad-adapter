@@ -26,6 +26,7 @@ typedef enum {
     STATUS_COMMAND_SET_BUTTON_TILT = 13, /**< Degrees of a fully pressed tilt button. */
     STATUS_COMMAND_SET_STICK_DEADZONES = 14, /**< Left and right, percent. Applies at once. */
     STATUS_COMMAND_SET_BRIGHTNESS = 15, /**< Percent of the light bar, 0 = off. */
+    STATUS_COMMAND_SET_VOICE_VOLUME = 16, /**< Percent, 0 = off. Says the mode as a sample. */
 } status_command_t;
 
 /**
@@ -34,8 +35,8 @@ typedef enum {
  * tilt_axis_t. Then come the active slot, the number of slots, their names
  * (PROFILE_NAME_SIZE each, empty = free), a color per mode, pointer_source_t,
  * the fields of radio_timing_t, the button tilt in degrees, the left and right
- * stick deadzones and the light bar's brightness in percent. New fields go at
- * the end. Notifications carry the status and, when the phone takes more than
+ * stick deadzones, the light bar's brightness and the voice volume in percent.
+ * New fields go at the end. Notifications carry the status and, when the phone takes more than
  * 20 bytes, wii_pauses_t and how far each stick is from the center in percent.
  * A characteristic of its own would be hidden from phones that remember the old
  * service.
@@ -67,6 +68,8 @@ typedef struct {
     bool (*set_stick_deadzones)(stick_percent_t deadzones);
     uint8_t (*get_brightness)(void);
     bool (*set_brightness)(uint8_t percent);
+    uint8_t (*get_voice_volume)(void);
+    bool (*set_voice_volume)(uint8_t percent);
     radio_timing_t (*get_radio_timing)(void);
     bool (*set_radio_timing)(radio_timing_t timing);
 } status_service_callbacks_t;

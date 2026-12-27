@@ -96,6 +96,12 @@ mode is remembered across reboots. First boot: Classic Controller.
 | Select + up | Wii Remote + Classic Controller | 2 |
 | Select + right | Wii Remote + Nunchuk | 3 |
 
+A DualShock 4 also says the new mode on its own speaker, once the rumble stops:
+"Wii Remote", "Classic" or "Nunchuk". It says "Connected" 2.5 s after the Wii
+connects, and "Disconnected" when the Wii has been gone for 4 s, so short drops
+go unmentioned. The panel sets the volume; 0% turns the voice off. A gamepad
+that is not made by Sony may stay silent.
+
 ## Controls
 
 | Gamepad (position) | Remote (sideways) | Classic Controller | Nunchuk |
@@ -199,6 +205,13 @@ The Bluepad32 console on the serial port also works (`list_bluetooth_keys`,
 - The Wii link runs in sniff mode with a 5 ms interval, a fixed place on the
   radio, as the Wii sets up with a real remote. If the Wii does not ask for it,
   the adapter does. While it holds, at most 4 reports wait in the radio's queue.
+- Speech goes to the DualShock 4 in HID report 0x12: four SBC frames (mono,
+  32 kHz, bitpool 12) every 16 ms, only while a clip plays. The clips in
+  `main/voices/` are stored encoded, about 8 KB per second. If the radio falls
+  about 200 ms behind, the rest of the clip is dropped. `tools/make_voice.sh`
+  makes a clip from a recording. The voice is Piper's `en_US-ljspeech-high`
+  (public domain); the report format is the one documented by
+  [ds4-wireless-audio](https://github.com/MarcOSJoestar/ds4-wireless-audio).
 - When the Wii is lost or reports stall, the last 3 KB of the log are stored in
   flash and printed at the next start as `log:` lines.
 - Gamepad first, then the Wii. Without a gamepad the Wii link is released
